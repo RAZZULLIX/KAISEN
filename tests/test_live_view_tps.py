@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """The live stream view and the pill's tps — the two dashboard surfaces that
 made a working pool look dead:
 

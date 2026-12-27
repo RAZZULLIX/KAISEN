@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """One-change diff guard (P1.13): line-level change counting."""
 from kaisen.engine import count_changed_lines
 

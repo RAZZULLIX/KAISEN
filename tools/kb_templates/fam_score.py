@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Family pack SCORE: measured speedup of the pack over the graded set.
 
 Prints one line per graded problem and the aggregate the engine optimizes:

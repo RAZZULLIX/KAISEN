@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """0.1.2-alpha: RUN budget semantics, BUDGET/SCORE/FUZZY commands, two-stage
 scoring, baseline drift, retention, valid-rate, diff summary, spec knobs."""
 import json

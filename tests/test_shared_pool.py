@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Shared worker pool: one pool for every project, FIFO job order.
 
 The regression the user cares about: N projects must NOT spawn N×workers —

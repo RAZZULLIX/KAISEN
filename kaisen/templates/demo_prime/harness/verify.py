@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 import subprocess
 import sys
 

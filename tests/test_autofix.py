@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Autofix: compiler-hint extraction and every deterministic fix rule."""
 import pytest
 

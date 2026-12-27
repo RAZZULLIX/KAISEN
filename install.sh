@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 # KAISEN installer — works on plain AND "externally managed" Pythons
 # (PEP 668: Ubuntu 24.04/26.04, Debian 12+, Fedora 38+ ...).
 #

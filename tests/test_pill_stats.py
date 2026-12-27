@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Pill truthfulness: the tps stat is the CURRENT generation's real decode
 rate, producer errors never leave ghost sessions bound to a server, bound
 prefill sessions count as streaming (green LED), and waiters sit in the

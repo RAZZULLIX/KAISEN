@@ -1,4 +1,6 @@
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Deterministic fuzz-case generation for correctness verification.
 
 The campaign's biggest silent risk is a candidate that passes the fixed

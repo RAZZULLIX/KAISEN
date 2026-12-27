@@ -1,4 +1,6 @@
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """shell nudge backend — parse `bash -n` stderr and do what it suggests.
 
 Observed bash diagnostics:

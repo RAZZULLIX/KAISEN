@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Regression tests: Windows compatibility + the user-reported crashers.
 
 W-1  — run_subprocess must drain >64KiB of output without deadlocking on

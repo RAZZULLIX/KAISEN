@@ -1,4 +1,6 @@
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """GitHub channel: publish the champion artifact + a project-defined README
 to a repo.  Generic (project config supplies repo/branch/paths/readme
 template)."""

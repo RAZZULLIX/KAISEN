@@ -1,4 +1,6 @@
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Project memory: history/failure/lesson/memo blob for prompts, plus
 keyword counters (the 'how many times did X fail' trick from the notes)."""
 

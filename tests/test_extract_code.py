@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """extract_code must return the FINAL answer code block, not a reasoning
 snippet.  Original-KAISEN semantics ("largest AND last working codeblock"):
 the real program is the LAST ``` block that contains actual code (includes/

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """A forked worker must not keep the parent's live LLM sockets open.
 
 The symptom this defends (measured live): a generation is abandoned

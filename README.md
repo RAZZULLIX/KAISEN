@@ -230,3 +230,9 @@ projects/        one directory per project: project.json + harness + data
 ```
 
 Config lives in `config.json` (gitignored; see `config.example.json`).
+
+## License
+
+Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>.
+
+MIT — see [`LICENSE`](LICENSE).

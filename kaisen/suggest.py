@@ -1,4 +1,6 @@
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Agent-suggested project builder — the "user that knows nothing" flow.
 
 The user pastes (or attaches) a program + goal; the local LLM proposes a

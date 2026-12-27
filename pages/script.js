@@ -1,3 +1,6 @@
+// Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+// SPDX-License-Identifier: MIT
+// Licensed under the MIT License; see LICENSE.
 // KAISEN framework dashboard — old style, new backend
 const tabsContainer = document.getElementById('worker-tabs');
 const panelsContainer = document.getElementById('worker-panels');

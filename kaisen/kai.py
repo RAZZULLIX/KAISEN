@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """KAISEN Agent Protocol (KAI) — the LLM-facing API of the framework.
 
 Deliberately NOT MCP. MCP makes models do protocol gymnastics (JSON-RPC

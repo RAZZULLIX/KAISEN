@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Deepwork agent loop + tooling: command parsing (the bug that made the
 loop phantom-read every turn and never produce a memo), small-model
 tolerance, min-reads enforcement, and the guardrailed pandas tool."""

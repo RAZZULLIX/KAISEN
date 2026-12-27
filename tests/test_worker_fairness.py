@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Fair worker dispatch: jobs are handed to free workers in ROTATION
 between projects — the same fairness the LLM pool gives generations.
 

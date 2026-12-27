@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """KAI protocol: tolerant parsing, aliases, command grammar, scoping.
 
 All commands are exercised against a FakeClient — no network, no engine.

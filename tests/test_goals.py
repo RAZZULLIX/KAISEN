@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Project goals: a success condition and the actions it fires.
 
 A spec may declare ``goal.when`` (one comparison against the champion's

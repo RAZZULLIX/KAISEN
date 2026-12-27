@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Verify factory baselines: build+run each (algo, lang) source against the
 trusted Python reference on a few inputs.  Usage:
     python3 tools/verify_factory_baselines.py <extra_module.py> [--all]

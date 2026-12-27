@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Startup capability check: the registry's max_concurrent/context_window
 are corrected from the REAL values local llama.cpp boxes report (GET
 /slots + /props) — local servers only, never remote."""

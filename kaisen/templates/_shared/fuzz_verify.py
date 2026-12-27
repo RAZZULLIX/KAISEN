@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Correctness fuzz gate — the anti-"fast but wrong" verify step.
 
 Replays EVERY seeded case in the project's `fuzz_cases.json` (inputs +

@@ -1,4 +1,6 @@
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Sets — named, loadable bundles of projects (workspaces).  See docs/SETS.md.
 
 A set is a TAG: projects carry `tags: [set-id, ...]` in their spec and can

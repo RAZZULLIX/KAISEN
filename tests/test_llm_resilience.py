@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """LLM-layer resilience: first-token policy (NO limit by default; opt-in
 hard cap), between-tokens nodata, error-kind classification, shared health
 across orchestrators, background re-probe of offline servers, and

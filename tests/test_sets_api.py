@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """SETS API: named, loadable bundles of projects (workspaces).
 
 Contract under test is docs/SETS.md §5 — membership by `tags` in

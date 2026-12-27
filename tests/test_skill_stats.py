@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Skill scoreboard: per-(model, skill) stats, allowlists, adaptive routing,
 and hard metric constraints."""
 import pytest

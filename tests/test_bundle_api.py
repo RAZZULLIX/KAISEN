@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """BUNDLES API: export/import of projects and sets as .kaisen.zip.
 
 Contract (kaisen/bundle.py + server handlers): one zip layout for both

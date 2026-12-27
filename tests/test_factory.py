@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Project factory: registry consistency, generation determinism, and the
 end-to-end self-check (build baseline -> pass fuzz gate -> score)."""
 import subprocess

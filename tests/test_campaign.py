@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Campaign driver: slot filling, target finalization, crash-resume without
 double counting, and exactly-once bug capture — against a stateful fake
 server that simulates generations advancing between polls."""

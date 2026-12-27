@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Family pack VERIFY gate: every kernel in the graded slice must match its
 reference model (KernelBench's own evaluator, randomized trials, fp32 tol).
 

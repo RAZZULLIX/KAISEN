@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Fuzz infrastructure: deterministic case generation, output comparison,
 and the fuzz_verify gate end-to-end (correct artifact passes, wrong/crashing
 artifacts fail with machine-readable diagnostics)."""

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Per-model usage budget: forgiving token/time parsing, the rolling-window
 bucket, and that an exhausted server drops out of routing until the window
 rolls over (so a frontier model cannot silently burn its allowance)."""

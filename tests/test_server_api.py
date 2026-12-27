@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Dashboard HTTP API: projects CRUD, engine pool controls, /kai, guardrails.
 
 Runs a REAL DashboardServer on an ephemeral port (own thread + loop) and

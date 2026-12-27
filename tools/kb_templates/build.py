@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 LABORATORI RAZZULLIX - MIT License. See LICENSE.
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """KernelBench build gate: compile the candidate AND force one real forward.
 
 Two failure modes matter, and BOTH must surface here — the build stage is

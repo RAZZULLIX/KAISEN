@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """0.1.1-alpha additions: D language, multi-model chat templates,
 hardened danger scan, edit-scope extraction, KAI ON/cookie/persistence."""
 import pytest

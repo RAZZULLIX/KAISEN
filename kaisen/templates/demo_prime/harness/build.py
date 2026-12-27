@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 # Build step: compile (cacheable by ccache when engine.build_cache is on)
 # then link.  Splitting the -c phase lets the engine reuse objects across
 # generations instead of paying a full rebuild for a one-literal change.

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """Worker resizes must never destroy queued jobs.
 
 Live add/remove/kill/shrink are runtime knobs, not queue wipers: a job in

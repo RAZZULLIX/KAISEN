@@ -1,3 +1,6 @@
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: MIT
+# Licensed under the MIT License; see LICENSE.
 """gpt-oss hybrid-reasoning handling on raw /completion servers:
 
 - raw prompts are opened in the model's NATIVE chat format (a bare prompt
