@@ -84,6 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `SETS SET <pid> <sid>[,<sid>...]|none`; `SUCCESS` goal edits now
   re-arm a fired goal. Documented in `docs/KAI.md` and `docs/SETS.md`.
 
+- **Active workspace projects live-refresh.** The dashboard now polls the
+  projects/sets payloads every 2s (and on focus/visibility return) and
+  re-renders when project rows, tags, or set membership change. Projects
+  added to or removed from the active set by KAI, the HTTP API, or another
+  tab appear without reloading; unchanged engine ticks do not rebuild the
+  project table.
+
 ### Changed
 
 - **The zero-time cheat is now impossible.**  A candidate that skips the

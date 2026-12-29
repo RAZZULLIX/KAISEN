@@ -1916,6 +1916,9 @@ let projectsSortKey = 'engine';    // engine | goal_desc | goal_asc | name
 // (untagged projects + temp).  Membership is by `tags` in each project row.
 let setsData = [];
 let activeSetId = null;
+let workspaceLiveSyncInFlight = false;
+let workspaceLiveProjectsSig = '';
+let workspaceLiveSetsSig = '';
 
 async function loadProjects() {
   try {
@@ -1925,6 +1928,7 @@ async function loadProjects() {
     ]);
     activeProjectId = r.active_id;
     projectsData = r.projects || [];
+    workspaceLiveProjectsSig = JSON.stringify(projectsData);
     projectsEngines = {};
     (active.engines || []).forEach(eng => {
       if (eng && eng.project_id != null) projectsEngines[eng.project_id] = eng;
@@ -1936,6 +1940,60 @@ async function loadProjects() {
     if (activeSetId) renderSetCard();   // keep the set header counts fresh too
     renderSetsBar();   // keep the Default chip's orphan count fresh
   } catch (e) { console.error(e); }
+}
+
+// Live workspace membership sync: projects can be added to / removed from
+// the active set by KAI, another tab, or the HTTP API while this page stays
+// open.  Poll the small projects/sets payloads and re-render only when the
+// actual project rows, tags, or set membership changed — never on every
+// engine tick, and never while hidden.
+async function syncActiveWorkspaceLive() {
+  if (document.hidden || workspaceLiveSyncInFlight) return;
+  workspaceLiveSyncInFlight = true;
+  try {
+    const [pr, sr, active] = await Promise.all([
+      api('/api/projects'),
+      api('/api/sets'),
+      api('/api/active').catch(() => ({})),
+    ]);
+    const nextProjects = pr.projects || [];
+    const nextSets = sr.sets || [];
+    const nextActiveSet = (sr.active && nextSets.some(s => s.id === sr.active)) ? sr.active : null;
+    const projectsSig = JSON.stringify(nextProjects);
+    const setsSig = JSON.stringify(nextSets);
+    const projectsChanged = projectsSig !== workspaceLiveProjectsSig;
+    const setsChanged = setsSig !== workspaceLiveSetsSig || nextActiveSet !== activeSetId;
+    if (projectsChanged) {
+      projectsData = nextProjects;
+      workspaceLiveProjectsSig = projectsSig;
+      if (langFilterValue && !projectsData.some(p => p.language === langFilterValue)) {
+        langFilterValue = null;
+      }
+    }
+    if (setsChanged) {
+      setsData = nextSets;
+      workspaceLiveSetsSig = setsSig;
+      activeSetId = nextActiveSet;
+    }
+    const nextEng = {};
+    (active.engines || []).forEach(eng => {
+      if (eng && eng.project_id != null) nextEng[eng.project_id] = eng;
+    });
+    const enginesChanged = JSON.stringify(nextEng) !== JSON.stringify(projectsEngines);
+    if (enginesChanged) projectsEngines = nextEng;
+    if (projectsChanged || setsChanged) {
+      if (setsChanged) { renderSetsBar(); renderWorkspaceView(); }
+      renderProjects();
+      if (activeSetId) renderSetCard();
+    } else if (enginesChanged && currentView === 'projects') {
+      renderProjects();
+      if (activeSetId) renderSetCard();
+    }
+  } catch (e) {
+    console.warn('workspace live sync failed', e);
+  } finally {
+    workspaceLiveSyncInFlight = false;
+  }
 }
 
 function inWorkspace(p) {
@@ -2337,6 +2395,7 @@ async function loadSets() {
   try {
     const r = await api('/api/sets');
     setsData = r.sets || [];
+    workspaceLiveSetsSig = JSON.stringify(setsData);
     // The server persists the active workspace — adopt it (restore after a
     // reload, and return to default when the active set was deleted).
     activeSetId = (r.active && setsData.some(s => s.id === r.active)) ? r.active : null;
@@ -4843,6 +4902,11 @@ setInterval(fetchState, 1000);
 fetchState();   // fill the chip with the REAL value right away, not after 1s
 setInterval(updateStatusPill, 1000);
 setInterval(loadActive, 3000);
+setInterval(syncActiveWorkspaceLive, 2000);
+window.addEventListener('focus', syncActiveWorkspaceLive);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) syncActiveWorkspaceLive();
+});
 
 loadProjects();
 loadSets();      // restore the persisted workspace (docs/SETS.md)

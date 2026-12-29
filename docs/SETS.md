@@ -141,8 +141,13 @@ workspace) and project Settings has a **Success goal** editor backed by
     projects (showing their current tags).
   - **New project in set** → the existing create/suggest modals; the server
     auto-tags.
-- **Fleet panel**: rows filtered to active-workspace members (belt & braces —
-  the invariant already guarantees only those can run).
+ - **Live membership**: the dashboard polls `/api/projects` and `/api/sets`
+   every 2s (plus focus/visibility return) and re-renders the workspace only
+   when project rows, tags, or set membership change. Adding or removing a
+   project from the active set through KAI, the API, or another tab appears
+   without a reload.
+ - **Fleet panel**: rows filtered to active-workspace members (belt & braces —
+   the invariant already guarantees only those can run).
 - **Confirmations** (`systemConfirm`, listing affected engines):
   - entering a set while engines outside it run,
   - exiting a running set ("Set X will stop"),
