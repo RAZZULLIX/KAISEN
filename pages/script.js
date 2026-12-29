@@ -491,6 +491,14 @@ function fmtMetricValue(key, val, schema) {
   }
   return String(val);
 }
+// fmtMetricValue already renders the unit for byte units (B/KB/MB/GB);
+// the card must not append the raw schema unit a second time.
+function fmtMetricUnit(spec) {
+  const raw = (spec && spec.unit) || '';
+  const unit = raw.toLowerCase();
+  if (unit === 'bytes' || unit === 'b') return '';
+  return raw;
+}
 
 function fmtDuration(sec) {
   if (sec === null || sec === undefined) return '--';
@@ -579,7 +587,8 @@ async function renderWorkers(workers, schema, telemetry, bestMetrics) {
         const final = w.result_metrics && w.result_metrics[key];
         const val = (live !== undefined && live !== null) ? live : final;
         const label = spec.label || key;
-cards += `<div class="metric-card"><div class="metric-label">${escapeHtml(label)} ${dir}</div><div class="metric-val">${fmtMetricValue(key, val, schema)} <span style="font-size:16px;color:var(--muted);">${escapeHtml(spec.unit || '')}</span></div></div>`;
+        const metricUnit = fmtMetricUnit(spec);
+        cards += `<div class="metric-card"><div class="metric-label">${escapeHtml(label)} ${dir}</div><div class="metric-val">${fmtMetricValue(key, val, schema)}${metricUnit ? ` <span style="font-size:16px;color:var(--muted);">${escapeHtml(metricUnit)}</span>` : ''}</div></div>`;
       }
       if (isRunning) {
         if (w.model && w.model !== '—') {
