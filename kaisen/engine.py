@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import collections
 import difflib
+import json
 import os
 import random
 import re
@@ -372,6 +373,15 @@ class ProjectEngine:
         except (TypeError, ValueError):
             self._max_candidates = 3
         self._candidate_queue: Dict[int, List[str]] = {}
+        # Durable journal of submitted pipeline jobs.  Jobs are removed only
+        # after their result has been applied; a server crash/restart reloads
+        # the journal and re-submits every still-untested candidate instead
+        # of leaving it stranded in a runs/gen_* directory.
+        self._pending_file = self.project.path / "pending_jobs.json"
+        self._pending_lock = threading.Lock()
+        self._pending_jobs: Dict[str, Dict[str, Any]] = {}
+        self._restore_thread: Optional[threading.Thread] = None
+        self._load_pending_jobs()
         self._last_log: List[Dict[str, Any]] = []
         self._custom_queue: List[Dict[str, Any]] = []
         self._deepwork_last = 0
@@ -450,6 +460,8 @@ class ProjectEngine:
             self.backfill_shared_candidates()
         except Exception as e:
             self._log(f"shared backfill skipped: {e}")
+        self._load_pending_jobs()
+        self._prune_pending_jobs()
         self._check_baseline_source()
         self._bootstrap_baseline()
         # Route THIS project's results/progress to this engine's handlers.
@@ -485,6 +497,7 @@ class ProjectEngine:
         else:
             self.orchestrator.register_engine(self.project.id, auto=auto_gens)
         if not paused:
+            self._start_pending_restore_async()
             self._ensure_producers(self._parallel_gens)
         self._log("engine started (paused — press play)" if paused else "engine started")
 
@@ -614,9 +627,14 @@ class ProjectEngine:
         with self._lock:
             # Every queued/in-flight evaluation is a real generation —
             # record its cancellation instead of dropping the row.
-            for g in list(self._in_flight.keys()):
+            in_flight_gens = list(self._in_flight.keys())
+            for g in in_flight_gens:
                 self.state.append_history({"generation": g, "outcome": "cancelled", "detail": "engine stopped with evaluation in flight"})
             self._in_flight.clear()
+        # Explicit stop cancels; don't resurrect these jobs after a later
+        # restart.  Crash/server-close paths never reach this method and
+        # keep pending_jobs.json for automatic recovery.
+        self._journal_remove_generations(in_flight_gens)
         self.state.save()
         self._running = False
         self.state.data["active"] = False
@@ -649,6 +667,7 @@ class ProjectEngine:
         if st in (STATE_PAUSING, STATE_PAUSED):
             self._set_state(STATE_RUNNING)
             self.orchestrator.register_engine(self.project.id, auto=self._auto_gens)
+            self._start_pending_restore_async()
             self._ensure_producers(self._parallel_gens)
         elif st in (STATE_STOPPED, STATE_STOPPING):
             self.start(parallel_gens=0 if self._auto_gens else self._parallel_gens)
@@ -741,6 +760,10 @@ class ProjectEngine:
     def _bootstrap_baseline(self) -> None:
         if self.state.best.get("fitness") is not None:
             return
+        with self._pending_lock:
+            if any(bool(j.get("baseline")) for j in self._pending_jobs.values()):
+                self._log("baseline evaluation already pending — resuming it")
+                return
         baseline = (self.project.spec.get("data") or {}).get("baseline_source")
         if not baseline:
             self._log("no baseline source configured — first evaluation establishes baseline")
@@ -1106,9 +1129,246 @@ class ProjectEngine:
                      outcome=result.get("outcome"),
                      sha=skills_mod.semantic_hash(code, self._code_lang))
 
-    def _submit(self, gen: int, candidate: str, gen_dir: Path, baseline: bool = False,
-                gen_time: Optional[float] = None, **extra: Any) -> None:
-        job_id = f"{int(time.time() * 1000)}-{gen}"
+    def _load_pending_jobs(self) -> None:
+        """Load the durable pending-job journal from disk."""
+        data = load_json(self._pending_file, {})
+        jobs: Dict[str, Dict[str, Any]] = {}
+        if isinstance(data, dict):
+            for k, v in data.items():
+                if isinstance(v, dict):
+                    jobs[str(k)] = dict(v)
+        elif isinstance(data, list):
+            for v in data:
+                if isinstance(v, dict) and v.get("job_id"):
+                    jobs[str(v["job_id"])] = dict(v)
+        with self._pending_lock:
+            self._pending_jobs = jobs
+
+    def _persist_pending_locked(self) -> None:
+        try:
+            save_json(self._pending_file, self._pending_jobs)
+        except Exception as e:
+            self._log(f"pending journal save failed: {e}")
+
+    def _journal_job(self, job: Dict[str, Any]) -> None:
+        jid = str(job.get("job_id") or "")
+        if not jid:
+            return
+        try:
+            record = json.loads(json.dumps(job, default=str))
+        except Exception:
+            record = dict(job)
+        with self._pending_lock:
+            self._pending_jobs[jid] = record
+            self._persist_pending_locked()
+
+    def _journal_remove(self, job_id: Optional[str]) -> None:
+        if not job_id:
+            return
+        with self._pending_lock:
+            if self._pending_jobs.pop(str(job_id), None) is not None:
+                self._persist_pending_locked()
+
+    def _journal_remove_generations(self, gens: List[int]) -> None:
+        gset = set()
+        for g in gens:
+            try:
+                gset.add(int(g))
+            except (TypeError, ValueError):
+                pass
+        if not gset:
+            return
+        with self._pending_lock:
+            changed = False
+            for jid in list(self._pending_jobs):
+                try:
+                    gen = int(self._pending_jobs[jid].get("generation"))
+                except (TypeError, ValueError):
+                    continue
+                if gen in gset:
+                    self._pending_jobs.pop(jid, None)
+                    changed = True
+            if changed:
+                self._persist_pending_locked()
+
+    def _completed_generation_ids(self) -> set:
+        """Generations already tested (results.csv) or terminally recorded
+        in history (including guardrail rejections that never reach a worker)."""
+        done = set()
+        for row in self.results.read():
+            try:
+                done.add(int(row.get("generation")))
+            except (TypeError, ValueError):
+                pass
+        for entry in self.state.history:
+            try:
+                gen = int(entry.get("generation"))
+            except (TypeError, ValueError):
+                continue
+            outcome = str(entry.get("outcome") or "")
+            if outcome and outcome not in ("llm_repair", "baseline_source_changed"):
+                done.add(gen)
+        return done
+
+    def _prune_pending_jobs(self) -> None:
+        """Drop journal entries that are already tested or whose candidate
+        disappeared; keep exactly one (latest) job per untested generation."""
+        done = self._completed_generation_ids()
+        with self._pending_lock:
+            changed = False
+            seen_gen: Dict[int, str] = {}
+            # Newest journal entries win for a duplicate generation (e.g. a
+            # candidate-fallback re-submit before the old job's result).
+            for jid in reversed(list(self._pending_jobs)):
+                job = self._pending_jobs[jid]
+                try:
+                    gen = int(job.get("generation"))
+                except (TypeError, ValueError):
+                    self._pending_jobs.pop(jid, None)
+                    changed = True
+                    continue
+                cand = str(job.get("candidate") or "")
+                if gen in done or not cand or not Path(cand).is_file():
+                    self._pending_jobs.pop(jid, None)
+                    changed = True
+                    continue
+                if gen in seen_gen:
+                    self._pending_jobs.pop(jid, None)
+                    changed = True
+                    continue
+                seen_gen[gen] = jid
+            if changed:
+                self._persist_pending_locked()
+
+    @staticmethod
+    def _inflight_entry(job: Dict[str, Any]) -> Dict[str, Any]:
+        gen = int(job.get("generation") or 0)
+        entry = {k: v for k, v in job.items()
+                 if k not in ("candidate", "workdir", "context", "project_id",
+                              "registry_root", "generation", "baseline",
+                              "job_id", "gen_time")}
+        entry.update({
+            "generation": gen,
+            "baseline": bool(job.get("baseline")),
+            "gen_dir": str(job.get("workdir") or job.get("gen_dir") or ""),
+            "job_id": job.get("job_id"),
+            "gen_time": job.get("gen_time"),
+        })
+        return entry
+
+    def _collect_pending_jobs(self) -> List[Dict[str, Any]]:
+        """Collect durable pending jobs + recover untested run directories.
+        Does not block on the worker queue; the caller submits them (sync for
+        tests or on a background thread during startup)."""
+        self._load_pending_jobs()
+        self._prune_pending_jobs()
+        done = self._completed_generation_ids()
+        with self._pending_lock:
+            jobs_by_gen: Dict[int, Dict[str, Any]] = {}
+            for jid, job in self._pending_jobs.items():
+                try:
+                    gen = int(job.get("generation"))
+                except (TypeError, ValueError):
+                    continue
+                jobs_by_gen[gen] = dict(job)
+        runs_dir = self.project.runs_dir
+        if runs_dir.exists():
+            baseline_src = (self.project.spec.get("data") or {}).get("baseline_source")
+            baseline_sha = None
+            if baseline_src:
+                bsrc = self.project.path / baseline_src
+                if bsrc.is_file():
+                    try:
+                        baseline_sha = file_sha256(bsrc)
+                    except OSError:
+                        baseline_sha = None
+            with self._lock:
+                inflight_gens = set(self._in_flight)
+                has_baseline_inflight = any(
+                    bool(j.get("baseline")) for j in self._in_flight.values())
+            for gen_dir in sorted(runs_dir.glob("gen_*")):
+                try:
+                    gen = int(gen_dir.name[4:])
+                except ValueError:
+                    continue
+                cand = gen_dir / f"candidate{self._code_ext}"
+                if not cand.is_file():
+                    continue
+                if gen in done or gen in inflight_gens or gen in jobs_by_gen:
+                    continue
+                baseline = False
+                if baseline_sha:
+                    try:
+                        baseline = file_sha256(cand) == baseline_sha
+                    except OSError:
+                        baseline = False
+                if baseline and (self.state.best.get("fitness") is not None
+                                 or has_baseline_inflight):
+                    continue
+                job = self._build_job(gen, str(cand), gen_dir, baseline=baseline)
+                try:
+                    self._pending_lock.acquire()
+                    self._pending_jobs[str(job["job_id"])] = job
+                    self._persist_pending_locked()
+                    self._pending_lock.release()
+                except Exception:
+                    try:
+                        self._pending_lock.release()
+                    except Exception:
+                        pass
+                jobs_by_gen[gen] = job
+                self._log(f"recovered untested candidate gen {gen}")
+        return [jobs_by_gen[g] for g in sorted(jobs_by_gen)]
+
+    def _submit_pending_job(self, job: Dict[str, Any]) -> bool:
+        try:
+            gen = int(job.get("generation"))
+        except (TypeError, ValueError):
+            return False
+        with self._lock:
+            if gen in self._in_flight:
+                return False
+            self._in_flight[gen] = self._inflight_entry(job)
+        try:
+            self.pool.submit(job)
+            self._log(f"restored pending job gen {gen} "
+                      f"({Path(str(job.get('candidate') or '')).name})")
+            return True
+        except Exception as e:
+            with self._lock:
+                self._in_flight.pop(gen, None)
+            self._log(f"pending job restore failed gen {gen}: {e}")
+            return False
+
+    def _restore_pending_jobs(self) -> int:
+        """Re-submit untested candidates left by a previous server process.
+        Safe/idempotent: a generation already in results.csv or in this
+        engine's ``_in_flight`` map is skipped, so restarting cannot run a
+        scored candidate twice or duplicate a live job."""
+        jobs = self._collect_pending_jobs()
+        return sum(1 for job in jobs if self._submit_pending_job(job))
+
+    def _start_pending_restore_async(self) -> None:
+        """Collect synchronously (so no producer race) and submit on a
+        background thread: a deep backlog must not block server startup or
+        the public HTTP listener."""
+        jobs = self._collect_pending_jobs()
+        if not jobs:
+            return
+        if self._restore_thread is not None and self._restore_thread.is_alive():
+            return
+        def run():
+            for job in jobs:
+                self._submit_pending_job(job)
+        t = threading.Thread(target=run, daemon=True,
+                             name=f"pending-restore-{self.project.id}")
+        self._restore_thread = t
+        t.start()
+
+    def _build_job(self, gen: int, candidate: str, gen_dir: Path,
+                   baseline: bool = False, gen_time: Optional[float] = None,
+                   **extra: Any) -> Dict[str, Any]:
+        job_id = f"{int(time.time() * 1000)}-{gen}-{random.randint(0, 9999)}"
         context = {} if baseline else self._abort_context()
         # Compile-loop caps (KAI AUTOFIX > spec engine.autofix > config
         # autofix) reach the pipeline worker through the job context.
@@ -1120,6 +1380,7 @@ class ProjectEngine:
             "candidate": candidate,
             "workdir": str(gen_dir),
             "baseline": baseline,
+            "gen_time": gen_time,
             # The shared pool's workers resolve the project PER JOB — the
             # engine's own registry root so temp projects never leak into
             # the real projects/ tree.
@@ -1128,11 +1389,15 @@ class ProjectEngine:
             "context": context,
         }
         job.update(extra)
+        return job
+
+    def _submit(self, gen: int, candidate: str, gen_dir: Path, baseline: bool = False,
+                gen_time: Optional[float] = None, **extra: Any) -> None:
+        job = self._build_job(gen, candidate, gen_dir, baseline=baseline,
+                              gen_time=gen_time, **extra)
+        self._journal_job(job)
         with self._lock:
-            self._in_flight[gen] = {"generation": gen, "baseline": baseline,
-                                    "gen_dir": str(gen_dir), "job_id": job_id,
-                                    "gen_time": gen_time,
-                                    **extra}
+            self._in_flight[gen] = self._inflight_entry(job)
         self.pool.submit(job)
 
     def _try_next_candidate(self, gen: int, job: Optional[Dict[str, Any]]) -> bool:
@@ -1694,11 +1959,14 @@ class ProjectEngine:
         # Dashboard cards: remember the worker's final metrics/outcome.
         self.pool.set_worker_result(msg.get("worker_id"), result)
         if gen is None:
+            self._journal_remove(job_id)
             return
         try:
             self._apply_result(gen, job, result)
         except Exception as e:
             self._log(f"result handling error gen {gen}: {e}")
+        finally:
+            self._journal_remove(job_id)
 
     def _active_score_type(self) -> tuple:
         """Return (key, type_spec) for the project's active score type."""

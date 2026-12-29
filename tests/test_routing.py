@@ -462,6 +462,41 @@ def test_projects_rotate_generations_on_a_shared_pool(orch):
         orch._need_exit("projB")
 
 
+def test_auto_fair_share_ignores_registered_but_not_waiting_projects(orch):
+    """A registered auto project that is not asking for an LLM slot (e.g.
+    evaluating a shared candidate with workers) must not block the waiting
+    projects from taking the remaining free slots on the next level."""
+    servers = [_server(orch, f"auto{i}", tier="large", max_concurrent=1)
+               for i in range(3)]
+    _register(orch, *servers)
+    orig_attr = getattr(orch, "_engine_auto", None)
+    orch._engine_auto = {}
+    try:
+        orch.register_engine("idle", auto=False)
+        orch.register_engine("a", auto=False)
+        orch.register_engine("b", auto=False)
+        orch._need_enter("a")
+        orch._need_enter("b")
+        first = orch._pick_server("tiny", pipeline_key="a|0")
+        second = orch._pick_server("tiny", pipeline_key="b|0")
+        # Freshly registered idle still counts during startup grace (3 auto
+        # projects on 3 slots = 1 each), so a cannot take a second slot yet.
+        assert first and second and {first, second} == {"auto0", "auto1"}
+        assert orch._pick_server("tiny", pipeline_key="a|1") is None
+        # Once the idle project is past startup grace and not waiting, the
+        # waiting projects cascade to the next level and use the last slot.
+        orch._engine_registered_at["idle"] = 0.0
+        third = orch._pick_server("tiny", pipeline_key="b|1")
+        assert third == "auto2"
+        for sid in (first, second, third):
+            orch.release(sid)
+    finally:
+        if orig_attr is not None:
+            orch._engine_auto = orig_attr
+        orch._need_exit("a")
+        orch._need_exit("b")
+
+
 def test_one_project_alone_takes_every_slot(orch):
     """Nothing is capped per project: a project alone in the queue takes
     every endpoint its generations ask for, so parallel_gens >= slots

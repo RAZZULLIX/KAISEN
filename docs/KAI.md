@@ -96,17 +96,25 @@ deliberately tolerant, because LLMs decorate everything:
 ### Shared pools and standard scheduling
 
 - **LLM generations are a shared pool.** Every running project requests
-  slots from the same process-wide orchestrator. Standard project specs set
-  `engine.parallel_gens: 0` (AUTO): each project has enough producer
-  pipelines to fill every configured LLM slot, and the fair service queue
-  distributes available slots **evenly** across running projects:
-  - fewer projects than slots: every project gets its round-robin turn and
-    extra slots are distributed evenly (a single project uses all available
-    slots);
-  - more projects than slots: all slots stay busy and projects take turns
-    round-robin, so no project can hog the pool.
-  Explicit `RUN WITH <k>` or `engine.parallel_gens: <k>` remains available
-  when a project intentionally wants a fixed pipeline count.
+  slots from the same process-wide orchestrator. Standard projects share
+  all configured LLM slots **level by level**: every waiting project gets
+  1 slot, then every project gets a 2nd, then a 3rd, and so on, until the
+  pool is saturated (13 slots across 8 projects = 2×5 + 1×3). A project
+  that is busy on shared worker candidates or has no waiting pipeline does
+  not hold a share empty; after a short startup grace, free slots cascade
+  to the remaining waiting projects. `engine.parallel_gens: 0` (AUTO) is
+  still supported and uses the same fair service queue; explicit
+  `RUN WITH <k>` or `engine.parallel_gens: <k>` keeps a project's pipeline
+  count and `engine.max_parallel` stays an opt-in per-project cap.
+- **Pending evaluations survive crashes and restarts.** Every submitted
+  worker job is journaled to `projects/<id>/pending_jobs.json` before it
+  enters the pool and removed only after its result is applied. On a server
+  crash/restart the engine re-submits all journaled jobs that still have no
+  result row, and also recovers untested `runs/gen_*/candidate.*`
+  directories left by an older process. Recovery runs on a background
+  thread so a deep backlog never blocks startup; existing results are never
+  re-run twice. An explicit **Stop** cancels in-flight jobs and clears
+  their journal entries.
 - **Workers are a shared pool too.** One worker pool serves every project;
   jobs rotate between projects and no worker belongs to a project. The
   `engine.workers` field only asks the shared pool to be at least that big

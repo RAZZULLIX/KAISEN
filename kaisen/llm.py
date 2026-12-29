@@ -1506,6 +1506,13 @@ class ModelOrchestrator:
         # recomputed from the number of running projects so 8 projects on 13
         # slots take 2/2/.../1 instead of the first project grabbing all 13.
         self._engine_auto: dict[str, bool] = {}
+        # When an auto engine registered / last had a pipeline waiting.
+        # A freshly restored engine counts for the first few seconds even
+        # before its producers ask for a slot (startup fairness), then an
+        # engine that is busy on shared worker candidates stops holding
+        # an empty share for the others.
+        self._engine_registered_at: dict[str, float] = {}
+        self._engine_last_wait_at: dict[str, float] = {}
         # Rate limit for on-demand reprobing (see _kick_reprobe).  Its OWN
         # lock: the caller already holds `_lock`, which is not reentrant.
         self._kick_lock = threading.Lock()
@@ -1701,14 +1708,20 @@ class ModelOrchestrator:
     def register_engine(self, engine_key: str, auto: bool = False) -> None:
         """Record a running engine for fair auto-generation sharing."""
         with self._lock:
-            self._engine_auto[str(engine_key)] = bool(auto)
+            key = str(engine_key)
+            self._engine_auto[key] = bool(auto)
+            self._engine_registered_at[key] = time.monotonic()
+            self._engine_last_wait_at.setdefault(key, 0.0)
         with self._free_slot:
             self._free_slot.notify_all()
 
     def unregister_engine(self, engine_key: str) -> None:
         """An engine stopped/paused: remove it from the fair-share roster."""
         with self._lock:
-            self._engine_auto.pop(str(engine_key), None)
+            key = str(engine_key)
+            self._engine_auto.pop(key, None)
+            self._engine_registered_at.pop(key, None)
+            self._engine_last_wait_at.pop(key, None)
         with self._free_slot:
             self._free_slot.notify_all()
 
@@ -2245,6 +2258,7 @@ class ModelOrchestrator:
     def _need_enter(self, engine_key: str) -> None:
         """A pipeline of `engine_key` wants a slot: join the service queue."""
         with self._lock:
+            self._engine_last_wait_at[str(engine_key)] = time.monotonic()
             if self._need.get(engine_key, 0) == 0 \
                     and engine_key not in self._need_order:
                 self._need_order.append(engine_key)
@@ -2431,34 +2445,49 @@ class ModelOrchestrator:
                         and self._live.get(engine_key, 0) >= int(max_parallel):
                     self._need_served(engine_key)
                     return None
-                # AUTO fair share (`engine.parallel_gens: 0`): all running
-                # projects share the configured slots equally.  Without
-                # this, the first engine restored grabbed every free slot
-                # before the other engines' producer threads started.
-                if self._engine_auto.get(engine_key):
-                    total_slots = 0
-                    for sid2 in self._active_ids:
-                        srv2 = self._servers.get(sid2)
-                        if srv2 is not None and srv2.enabled:
-                            total_slots += max(1, int(srv2.max_concurrent or 1))
-                    total_slots = max(1, total_slots)
-                    auto_keys = [k for k, is_auto in self._engine_auto.items() if is_auto]
-                    n_eng = max(1, len(auto_keys))
-                    floor_share = max(1, total_slots // n_eng)
-                    ceil_share = max(floor_share, (total_slots + n_eng - 1) // n_eng)
-                    live_now = self._live.get(engine_key, 0)
-                    # Everyone gets floor_share before anyone gets an extra
-                    # slot; extras are capped at ceil_share.  On 13 slots / 8
-                    # auto projects this is 2/2/2/2/2/1/1/1, never 6 projects
-                    # taking 2 each while the last project waits at 0.
-                    if live_now >= ceil_share:
-                        self._need_served(engine_key)
-                        return None
-                    if live_now >= floor_share and any(
-                            self._live.get(k, 0) < floor_share
-                            for k in auto_keys if k != engine_key):
-                        self._need_served(engine_key)
-                        return None
+                # STANDARD fair share: all running projects share the
+                # configured slots equally.  Without this, the first engine
+                # restored grabbed every free slot before the other engines'
+                # producer threads started.
+                total_slots = 0
+                for sid2 in self._active_ids:
+                    srv2 = self._servers.get(sid2)
+                    if srv2 is not None and srv2.enabled:
+                        total_slots += max(1, int(srv2.max_concurrent or 1))
+                total_slots = max(1, total_slots)
+                # Projects that are waiting for an LLM slot share the
+                # pool.  A freshly restored engine also counts for a short
+                # startup grace so the first engine cannot grab every slot
+                # before its siblings' producers start.  A project busy on
+                # shared worker candidates (no waiter) stops holding a share
+                # after that grace, so free slots cascade to the next level
+                # (1 each, then 2, then 3...).
+                now = time.monotonic()
+                auto_keys = []
+                for k in self._engine_auto:
+                    waiting = self._need.get(k, 0) > 0
+                    fresh = (self._engine_last_wait_at.get(k, 0.0) == 0.0
+                             and now - self._engine_registered_at.get(k, now) <= 10.0)
+                    if waiting or fresh:
+                        auto_keys.append(k)
+                if engine_key not in auto_keys:
+                    auto_keys.append(engine_key)
+                n_eng = max(1, len(auto_keys))
+                floor_share = max(1, total_slots // n_eng)
+                ceil_share = max(floor_share, (total_slots + n_eng - 1) // n_eng)
+                live_now = self._live.get(engine_key, 0)
+                # Everyone gets floor_share before anyone gets an extra
+                # slot; extras are capped at ceil_share.  On 13 slots / 8
+                # running projects this is 2/2/2/2/2/1/1/1, never 6 projects
+                # taking 2 each while the last project waits at 0.
+                if live_now >= ceil_share:
+                    self._need_served(engine_key)
+                    return None
+                if live_now >= floor_share and any(
+                        self._live.get(k, 0) < floor_share
+                        for k in auto_keys if k != engine_key):
+                    self._need_served(engine_key)
+                    return None
                 # OPT-IN RESERVATION (`engine.reserve: true`): this project
                 # HOLDS its endpoint across generations, so its pipelines
                 # always have a server.  Held slots are off-limits to every

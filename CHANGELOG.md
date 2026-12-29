@@ -188,14 +188,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dedupe/backfill pass. Hashtag edits, prompts, constraints and goals all
   apply without a server restart.
 
-- **Auto generations and the worker pool stay fair at runtime.** Standard
-  projects (`engine.parallel_gens: 0`) share all configured LLM slots using
-  floor/ceil fair share (13 slots across 8 projects = 2×5 + 1×3, never one
-  project taking all slots before others start). The worker pool is shared
-  across every project; per-project caps/reserves are opt-in only. Kaisen
-  also has a process-wide worker-pool pump thread with stale hand-out
-  recovery, so an engine-side stall or lost result cannot freeze all
-  background workers again.
+- **Pending worker jobs survive a crash or server restart.** Submitted jobs
+  are journaled under `projects/<id>/pending_jobs.json` and removed only
+  after their result is applied; restarting KAISEN re-submits untested
+  journal entries and recovers orphaned untested `runs/gen_*/candidate.*`
+  directories on a background thread, so a queued/partially evaluated
+  generation is not lost or turned into a bogus `score_fail`. Explicit Stop
+  still cancels and clears its pending entries. `run_subprocess` now also
+  reports actual elapsed timeout seconds instead of `0s`.
+- **Standard generations and the worker pool stay fair at runtime.** Every
+  running project shares all configured LLM slots using floor/ceil fair
+  share, including explicit `parallel_gens` (13 slots across 8 projects =
+  2×5 + 1×3, never one project taking all slots before others start). Freshly
+  restored engines count during a short startup grace; projects busy on
+  shared worker candidates do not hold slots empty, so extras cascade to the
+  remaining waiting projects. The worker pool is shared across every project;
+  per-project caps/reserves are opt-in only. Kaisen also has a process-wide
+  worker-pool pump thread with stale hand-out recovery, so an engine-side
+  stall or lost result cannot freeze all background workers again.
 - **Scores and metrics are rendered cleanly without changing their values.**
   The dashboard formatter no longer switches large scores to scientific
   notation or prints four/five fractional digits; integer-valued numbers

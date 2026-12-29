@@ -343,4 +343,5 @@ def run_subprocess(
         "mem_exceeded": mem_exceeded,
         "aborted": aborted,
         "max_rss_bytes": max_rss,
+        "seconds": time.time() - start,
     }
