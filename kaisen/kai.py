@@ -266,6 +266,14 @@ BARE command lines, never prefixed with OK. Commands (case-insensitive):
   CANDIDATE [lang]            queue code into evolution: lines until END
   SNAPSHOT [LIST|TAKE|RESTORE <id>] [ON <pid>]
   SERVERS                     LLM servers + active set
+  SETS [<pid>]                list sets (active, members, running), or one
+                              project's memberships
+  SETS ADD <sid> <pid> [...]  add project(s) to a set; if it is the active
+                              running workspace, their engines start now
+  SETS REMOVE <sid> <pid> [...] remove project(s) from a set; leaving the
+                              active workspace stops their engine
+  SETS SET <pid> <sid>[,<sid>...] | SETS SET <pid> none
+                              atomically replace a project's set membership
   LOGS [pid] [lines <n>] [grep <text>]
                              recent engine log lines (default 100). grep is a
                              case-insensitive substring; bare word = project id
@@ -340,6 +348,7 @@ ALIASES: Dict[str, List[str]] = {
     "LOGS": ["LOGS", "LOG", "TAIL"],
     "MODELCHECK": ["MODELCHECK", "CHECKMODEL", "MCHECK"],
     "SERVERS": ["SERVERS", "LLM", "BACKENDS"],
+    "SETS": ["SETS", "WORKSPACES", "WORKSPACE", "MEMBERSHIP", "MEMBERS"],
     "MODELS": ["MODELS", "SCOREBOARD", "RANKINGS"],
     "TOOLCHAINS": ["TOOLCHAINS", "TOOLS", "COMPILERS", "LANGTOOLS"],
     "AUTOFIX": ["AUTOFIX", "FIXER"],
@@ -1530,6 +1539,92 @@ class KaiSession:
         lines.append(f"FREE SLOTS {free_total}")
         return "\n".join(lines)
 
+    def cmd_sets(self, arg: str) -> str:
+        """SETS [<pid>] | ADD <sid> <pid>... | REMOVE <sid> <pid>... |
+        SET <pid> <sid>[,<sid>...]|none — inspect or change set membership."""
+        text = (arg or "").strip()
+        if not text:
+            data = self.client.call("GET", "/api/sets", read_timeout=10.0)
+            rows = data.get("sets") or []
+            active = data.get("active")
+            if not rows:
+                return "OK no sets defined — create one in the dashboard (Sets)"
+            lines = [f"OK {len(rows)} set(s), active: {active or '-'}"]
+            for s in rows:
+                mark = "*" if s.get("id") == active else " "
+                lines.append(
+                    f" {mark} {s.get('id')} | {s.get('name') or '-'} | "
+                    f"members {s.get('members', 0)} | running {s.get('running', 0)}")
+            return "\n".join(lines)
+
+        parts = text.split()
+        verb = parts[0].upper()
+        if verb == "ADD":
+            if len(parts) < 3:
+                raise KaiError("SETS ADD <set-id> <project-id> [<project-id> ...]")
+            sid, pids = parts[1], parts[2:]
+            res = self.client.call("POST", f"/api/sets/{sid}/members",
+                                   {"project_ids": pids}, read_timeout=30.0)
+            if not res.get("ok"):
+                raise KaiError(str(res.get("error") or "set add failed"))
+            msg = f"OK {sid}: added {', '.join(res.get('added') or pids)}"
+            if res.get("started"):
+                msg += f"; started {', '.join(res['started'])}"
+            return msg
+
+        if verb == "REMOVE":
+            if len(parts) < 3:
+                raise KaiError("SETS REMOVE <set-id> <project-id> [<project-id> ...]")
+            sid, pids = parts[1], parts[2:]
+            removed, stopped = [], []
+            for pid in pids:
+                res = self.client.call("DELETE", f"/api/sets/{sid}/members/{pid}",
+                                       read_timeout=30.0)
+                if not res.get("ok"):
+                    raise KaiError(str(res.get("error") or f"remove {pid} failed"))
+                removed.append(str(res.get("removed") or pid))
+                stopped.extend(res.get("stopped") or [])
+            msg = f"OK {sid}: removed {', '.join(removed)}"
+            if stopped:
+                msg += f"; stopped {', '.join(stopped)}"
+            return msg
+
+        if verb == "SET":
+            if len(parts) != 3:
+                raise KaiError("SETS SET <project-id> <set-id>[,<set-id>...] | none")
+            pid, raw = parts[1], parts[2]
+            if raw.lower() in ("none", "-", "[]"):
+                ids: List[str] = []
+            else:
+                ids = [x for x in re.split(r"[,\s]+", raw) if x]
+            res = self.client.call("PUT", f"/api/projects/{pid}/sets",
+                                   {"set_ids": ids}, read_timeout=30.0)
+            if not res.get("ok"):
+                raise KaiError(str(res.get("error") or "set membership failed"))
+            tags = res.get("tags") or []
+            msg = f"OK {pid}: sets {', '.join(tags) if tags else 'none'}"
+            if res.get("added"):
+                msg += f"; added {', '.join(res['added'])}"
+            if res.get("removed"):
+                msg += f"; removed {', '.join(res['removed'])}"
+            if res.get("started"):
+                msg += f"; started {', '.join(res['started'])}"
+            if res.get("stopped"):
+                msg += f"; stopped {', '.join(res['stopped'])}"
+            return msg
+
+        if len(parts) == 1:
+            pid = parts[0]
+            data = self.client.call("GET", "/api/projects", read_timeout=10.0)
+            row = next((r for r in (data.get("projects") or [])
+                        if r.get("id") == pid), None)
+            if row is None:
+                raise KaiError(f"project '{pid}' not found")
+            tags = row.get("tags") or []
+            return f"OK {pid}: sets {', '.join(tags) if tags else 'none'}"
+        raise KaiError("SETS [<pid>] | ADD <sid> <pid>... | "
+                       "REMOVE <sid> <pid>... | SET <pid> <sid>[,<sid>...]|none")
+
     def cmd_modelcheck(self, arg: str) -> str:
         """MODELCHECK [<sid>] — verify a server's STREAMING path (what a
         generation + the GUI live view use). check_health only proves the
@@ -2052,6 +2147,8 @@ class KaiSession:
                 return self.cmd_snapshot(rest)
             if cmd == "SERVERS":
                 return self.cmd_servers(rest)
+            if cmd == "SETS":
+                return self.cmd_sets(rest)
             if cmd == "LOGS":
                 return self.cmd_logs(rest)
             if cmd == "MODELCHECK":

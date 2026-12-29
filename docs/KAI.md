@@ -64,6 +64,7 @@ deliberately tolerant, because LLMs decorate everything:
 | `GEN <n> [ON <pid>] [RAW\|CODE\|PROMPT\|DIFF]` | the full per-generation log: prompt sent, RAW LLM reply (reasoning included, un-truncated), extracted program, diff vs champion — reads the persistent `runs/gen_NNNN/` archive (one field arg returns just that part) |
 | `SMOKE [pid]` (also `ON <pid>`) | run the pipeline once on the baseline |
 | `SERVERS` | LLM servers with tier/smartness/cost/free slots |
+| `SETS [<pid>]`, `SETS ADD <sid> <pid>...`, `SETS REMOVE <sid> <pid>...`, `SETS SET <pid> <sid>[,<sid>...]\|none` | list sets or a project's memberships; add/remove projects or atomically replace one project's set memberships on the fly. Joining a running active workspace starts the project; leaving it stops the engine |
 | `MODELS [skill]` | per-(model, skill) scoreboard: attempts, one-shots, wins, $ — which model does what best |
 | `TOOLCHAINS` | per-language toolchain/compiler status |
 | `ESTIMATE <in> [<out>]` | per-server cost/time estimate for a call of that size |
@@ -156,6 +157,8 @@ SUCCESS ATTACH champion,llm_output,prompt
 
 * Bare `SUCCESS` prints the criterion, the actions, the message, the
   attachments and — if it already fired — `MET gen N on <date>`.
+* Editing the success goal (criterion/actions) re-arms a goal that already
+  fired; bare `SUCCESS` shows `MET gen N on <date>` for the current latch.
 * `SUCCESS MESSAGE <text>` sets a one-line message; `SUCCESS MESSAGE` alone
   reads lines until `END` (the block never swallows the commands after it).
 * `SUCCESS THEN stop,ping` changes only the actions; `SUCCESS ATTACH none`

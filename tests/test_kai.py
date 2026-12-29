@@ -792,6 +792,74 @@ def test_telegram_refuses_a_token_typed_through_kai():
 
 
 # ----------------------------------------------------------------------
+# SETS — membership on the fly through KAI
+# ----------------------------------------------------------------------
+
+def test_sets_list_and_project_membership():
+    s = _session({
+        ("GET", "/api/sets"): {"sets": [
+            {"id": "fast", "name": "Fast", "members": 2, "running": 1},
+            {"id": "ratio", "name": "Ratio", "members": 1, "running": 0},
+        ], "active": "fast"},
+        ("GET", "/api/projects"): {"projects": [
+            {"id": "demo", "tags": ["fast", "ratio"]},
+            {"id": "plain", "tags": []},
+        ]},
+    })
+    out = s.dispatch("SETS")
+    assert "OK 2 set(s), active: fast" in out
+    assert "* fast" in out and "members 2 | running 1" in out
+    assert "  ratio" in out
+    assert s.dispatch("SETS demo") == "OK demo: sets fast, ratio"
+    assert s.dispatch("SETS plain") == "OK plain: sets none"
+    assert s.dispatch("SETS nope").startswith("ERR")
+
+
+def test_sets_add_remove_and_set_membership():
+    s = _session({
+        ("POST", "/api/sets/fast/members"):
+            {"ok": True, "added": ["demo", "other"], "started": ["demo"]},
+        ("DELETE", "/api/sets/fast/members/demo"):
+            {"ok": True, "removed": "demo", "stopped": ["demo"]},
+        ("PUT", "/api/projects/demo/sets"): lambda call: (
+            {"ok": True, "tags": call[2]["set_ids"], "added": ["fast"],
+             "removed": ["ratio"], "started": ["demo"], "stopped": []}
+            if call[2]["set_ids"] else
+            {"ok": True, "tags": [], "added": [], "removed": ["fast"],
+             "started": [], "stopped": ["demo"]}),
+    })
+    out = s.dispatch("SETS ADD fast demo other")
+    assert out == "OK fast: added demo, other; started demo"
+    assert s.client.calls[-1] == ("POST", "/api/sets/fast/members",
+                                  {"project_ids": ["demo", "other"]})
+
+    out = s.dispatch("SETS REMOVE fast demo")
+    assert out == "OK fast: removed demo; stopped demo"
+
+    out = s.dispatch("SETS SET demo fast")
+    assert out == "OK demo: sets fast; added fast; removed ratio; started demo"
+    assert s.client.calls[-1] == ("PUT", "/api/projects/demo/sets",
+                                  {"set_ids": ["fast"]})
+    out = s.dispatch("SETS SET demo none")
+    assert out == "OK demo: sets none; removed fast; stopped demo"
+    assert s.client.calls[-1] == ("PUT", "/api/projects/demo/sets",
+                                  {"set_ids": []})
+
+
+def test_sets_errors_surface_from_api_and_usage():
+    s = _session({
+        ("POST", "/api/sets/fast/members"):
+            {"ok": False, "error": "unknown projects: nope"},
+        ("GET", "/api/projects"): {"projects": []},
+    })
+    assert s.dispatch("SETS ADD fast nope").startswith("ERR unknown projects: nope")
+    assert s.dispatch("SETS ADD fast").startswith("ERR")
+    assert s.dispatch("SETS REMOVE fast").startswith("ERR")
+    assert s.dispatch("SETS SET demo").startswith("ERR")
+    assert s.dispatch("SETS BOGUS x").startswith("ERR")
+
+
+# ----------------------------------------------------------------------
 # SUCCESS — the goal: criterion, actions, custom message, attachments
 # ----------------------------------------------------------------------
 

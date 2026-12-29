@@ -35,7 +35,10 @@ history: [`CHANGELOG.md`](CHANGELOG.md).
    loadable workspace: enter the set, start its whole fleet with one
    click, everything outside stays stopped and hidden until you exit.
    Tag-based (a project can live in several sets); untagged projects
-   keep the plain default view.  See [`docs/SETS.md`](docs/SETS.md).
+   keep the plain default view. Change membership live from a project row's
+   **Manage sets…** modal, the API, or KAI `SETS ADD/REMOVE/SET`; the
+   **Success goal** editor and KAI `SUCCESS` re-arm a met goal. See
+   [`docs/SETS.md`](docs/SETS.md).
 7. **Export / Import** — any project or whole set packs into one
    `.kaisen.zip`: a button in the GUI, `curl -T bundle.kaisen.zip
    http://host:port/api/import`, or `EXPORT` / `IMPORT` in KAI. Import

@@ -395,6 +395,24 @@ def test_project_goal_put_updates_and_rearms(api, registry):
     assert r.status_code == 400 and r.json()["ok"] is False
 
 
+def test_spec_put_goal_change_rearms(api, registry):
+    """KAI's SUCCESS command (and the normal spec editor) save through
+    PUT /spec: changing the goal criterion must also clear a fired latch."""
+    _, base = api
+    p = registry.create("spec-goal-edit", {**_spec("spec-goal-edit"), "goal": GOAL_MS})
+    st = ProjectState(p)
+    st.set_goal_met(goal_signature(p.spec["goal"]),
+                    {"generation": 2}, "ms <= 10 (seen 8)")
+    st.save()
+    spec = requests.get(base + "/api/projects/spec-goal-edit/spec", timeout=5).json()["spec"]
+    spec["goal"]["when"]["value"] = 4
+    r = requests.put(base + "/api/projects/spec-goal-edit/spec",
+                     json={"spec": spec}, timeout=5)
+    d = r.json()
+    assert r.status_code == 200 and d["ok"]
+    assert _rows_by_id(base)["spec-goal-edit"]["goal"].get("met") is False
+
+
 def test_project_sets_put_membership_on_the_fly(api, registry):
     """Per-project membership endpoint: add/remove sets atomically
     without leaving the workspace or restarting the server."""

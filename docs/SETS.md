@@ -102,8 +102,10 @@ today's flat list.
 | `POST /api/sets/active` `{id \| null}` | Enter set / exit to default. Stops every engine outside the target workspace. Returns `{ok, active, stopped: [pid…]}`. |
 | `POST /api/sets/{sid}/start` | 400 unless `sid` is the active set. Starts each member engine; **skips goal-met projects** (done projects stay stopped, existing semantics). Offloaded with `asyncio.to_thread` (control-plane rule). |
 | `POST /api/sets/{sid}/stop` | Stops all member engines. |
-| `POST /api/sets/{sid}/members` `{project_ids: […]}` | Tag existing projects (multi-membership allowed). 400 on unknown/temp ids. |
+| `POST /api/sets/{sid}/members` `{project_ids: […]}` | Tag existing projects (multi-membership allowed). 400 on unknown/temp ids. When `sid` is the active workspace and its fleet is running, added projects are started immediately. |
 | `DELETE /api/sets/{sid}/members/{pid}` | Strip tag; stops the project's engine if it is running (it is leaving the workspace). |
+| `PUT /api/projects/{pid}/sets` `{set_ids: […]}` | Atomically replace a project's set memberships without restarting the server. Leaving the active workspace stops its engine; joining a running active workspace starts it. |
+| `PUT /api/projects/{pid}/goal` `{when: {metric, op, value}, then: […]}` (or `{when: null, then: []}`) | Replace or remove only the project's success goal. Changing the goal signature clears the fired latch so a met goal re-arms. |
 
 Changes to existing endpoints:
 
@@ -120,7 +122,11 @@ Changes to existing endpoints:
 
 ## 6. UI (`pages/dashboard.html`, `pages/script.js`, `pages/style.css`)
 
-The Projects view becomes **workspace-aware**:
+The Projects view becomes **workspace-aware**. Project rows also have
+**Manage sets…** (multi-select membership modal backed by
+`PUT /api/projects/{pid}/sets`; applies immediately without leaving the
+workspace) and project Settings has a **Success goal** editor backed by
+`PUT /api/projects/{pid}/goal`.
 
 - **Workspace bar** (top of the view): chip `Default`, one chip per set,
   `+ New set`. The active chip is highlighted.
@@ -163,8 +169,9 @@ The Projects view becomes **workspace-aware**:
 
 ## 8. Non-goals (v1)
 
-- KAI commands for managing sets (KAI just inherits auto-tagging + switch
-  scoping).
+- KAI commands for creating, renaming or deleting sets (KAI can list sets and
+  add/remove/replace project membership with `SETS`; set CRUD is in the GUI
+  and HTTP API).
 - Set-level aggregate scoreboard (cross-project score comparison).
 - Set export/import.
 - Per-set engine sizing (workers/gens caps live per project as today).
@@ -186,6 +193,15 @@ The Projects view becomes **workspace-aware**:
 11. Pool restore keeps only active-workspace engines.
 12. UI smoke (browser): create set → add members → start → fleet/list scoping
     → exit confirm.
+
+## 9.1 KAI commands
+
+`SETS` / `SETS <pid>` list sets or one project's memberships; `SETS ADD
+<sid> <pid>...`, `SETS REMOVE <sid> <pid>...`, and `SETS SET <pid>
+<sid>[,<sid>...]|none` change membership live through the same endpoints
+(joining a running active workspace starts the project; leaving the active
+workspace stops its engine). `SUCCESS ...` edits the project's success goal
+and, when the criterion changes, re-arms a goal that already fired.
 
 ## 10. Docs
 

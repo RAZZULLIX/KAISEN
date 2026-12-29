@@ -79,7 +79,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PUT /api/projects/{id}/sets`, which applies membership atomically
   without restarting the server — leaving the active running workspace
   stops the engine, joining one starts it. Adding members to a running
-  set also boots them immediately.
+  set also boots them immediately. KAI gains the same controls:
+  `SETS [<pid>]`, `SETS ADD <sid> <pid>...`, `SETS REMOVE <sid> <pid>...`,
+  and `SETS SET <pid> <sid>[,<sid>...]|none`; `SUCCESS` goal edits now
+  re-arm a fired goal. Documented in `docs/KAI.md` and `docs/SETS.md`.
 
 ### Changed
 
