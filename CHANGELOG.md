@@ -168,7 +168,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engine's state.  The chip now says OPEN and its tooltip points at
   the trio for engine state.
 
-### Fixed
+ ### Fixed
+
+- **Hashtags for sharing generations between same-code projects.**
+  Optional `hashtags` in project specs, an optional field in Project
+  settings (with quiet chips in project rows), `PUT
+  /api/projects/{pid}/hashtags`, and KAI `HASHTAGS [<pid>]` / `HASHTAGS
+  SET`. A valid generated candidate is published to a shared pool keyed by
+  hashtag + code identity (baseline + build harness); sibling projects with
+  the same hashtag and identity each evaluate it once under their own
+  prompt, constraints and goal, recording `shared_from` provenance. No
+  hashtags means no behavior change. Shared generation numbers are
+  group-wide; semantic-equal code (Kaisen `semantic_hash`) is one
+  generation, re-publishing does not add a second entry, and historical
+  runs are backfilled when hashtags are added. Build/verify/score/no-score
+  failures are shared and inherited without re-running; constraint
+  violations are re-evaluated under each receiver's own constraints. The
+  engine shows a transient **JOINING** state only during this
+  dedupe/backfill pass. Hashtag edits, prompts, constraints and goals all
+  apply without a server restart.
 
 - **Auto generations and the worker pool stay fair at runtime.** Standard
   projects (`engine.parallel_gens: 0`) share all configured LLM slots using

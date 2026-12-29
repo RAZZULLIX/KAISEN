@@ -39,7 +39,12 @@ history: [`CHANGELOG.md`](CHANGELOG.md).
    **Manage sets…** modal, the API, or KAI `SETS ADD/REMOVE/SET`; the
    **Success goal** editor and KAI `SUCCESS` re-arm a met goal. See
    [`docs/SETS.md`](docs/SETS.md).
-7. **Export / Import** — any project or whole set packs into one
+7. **Hashtags (optional)** — projects that edit the same code can share
+   generated candidates with a hashtag (e.g. `#fast-main`). A generated
+   candidate is evaluated once by each project under its own prompt, goal
+   and constraints; no hashtag means no sharing. Edit in Project settings
+   or with KAI `HASHTAGS`. See [`docs/SHARING.md`](docs/SHARING.md).
+8. **Export / Import** — any project or whole set packs into one
    `.kaisen.zip`: a button in the GUI, `curl -T bundle.kaisen.zip
    http://host:port/api/import`, or `EXPORT` / `IMPORT` in KAI. Import
    auto-detects the kind and never overwrites — colliding ids are

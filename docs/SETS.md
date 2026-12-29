@@ -174,10 +174,14 @@ workspace) and project Settings has a **Success goal** editor backed by
 
 ## 8. Non-goals (v1)
 
-- KAI commands for creating, renaming or deleting sets (KAI can list sets and
-  add/remove/replace project membership with `SETS`; set CRUD is in the GUI
-  and HTTP API).
+ - KAI commands for creating, renaming or deleting sets (KAI can list sets and
+   add/remove/replace project membership with `SETS`; set CRUD is in the GUI
+   and HTTP API).
 - Set-level aggregate scoreboard (cross-project score comparison).
+- Candidate sharing between same-code projects is separate from sets: use
+  **hashtags** (`docs/SHARING.md`, KAI `HASHTAGS`, API
+  `PUT /api/projects/{pid}/hashtags`). A set is a workspace; a hashtag is an
+  opt-in generation-sharing group.
 - Set export/import.
 - Per-set engine sizing caps: standard projects share the process-wide LLM
   slots and worker pool fairly; per-project `max_parallel`, `max_workers`

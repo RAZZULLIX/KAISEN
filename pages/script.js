@@ -857,25 +857,36 @@ function renderFleet(engines) {
   list.forEach(e => {
     if (!e || e.project_id == null) return;
     const id = e.project_id;
-    const running = e.engine_state === 'running';
+    const joining = e.engine_state === 'joining';
+    const running = e.engine_state === 'running' || joining;
     const paused = e.engine_state === 'paused' || e.paused === true;
-    const stateCls = running ? 'running' : paused ? 'paused' : 'stopped';
+    const stateCls = joining ? 'joining' : running ? 'running' : paused ? 'paused' : 'stopped';
     const gen = e.generation != null ? e.generation : '?';
     const best = fmtScore(e.best_fitness);
     const metricBits = Object.entries(e.best_metrics || {})
       .map(([k, v]) => `${escapeHtml(k)}=${escapeHtml(fmtScore(v))}`)
       .join(' ');
     const name = e.name != null ? e.name : String(id);
+    const proj = (projectsData || []).find(p => p.id === id);
+    const hashtags = (proj && proj.hashtags) || [];
     const row = document.createElement('div');
     row.className = 'fleet-row';
     row.innerHTML = `
       <span class="fleet-dot ${stateCls}"></span>
-      <span class="fleet-name"><span class="fleet-name-t">${escapeHtml(name)}</span><span class="fleet-id">${escapeHtml(String(id))}</span></span>
-      <span class="fleet-stat">gen <b>${escapeHtml(String(gen))}</b></span>
-      <span class="fleet-stat fleet-pool" title="${escapeHtml(poolTitle(e))}">${poolBadges(e)}</span>
-      <span class="fleet-stat fleet-best">best <b>${escapeHtml(best)}</b>${metricBits ? ' <span class="fleet-metrics">' + metricBits + '</span>' : ''}</span>
-      ${goalBadge(e)}
-      ${e.engine_error ? `<span class="fleet-error" title="${escapeHtml(e.engine_error)}">${escapeHtml(e.engine_error)}</span>` : ''}
+      <div class="fleet-main">
+        <div class="fleet-line fleet-line1">
+          <span class="fleet-name"><span class="fleet-name-t">${escapeHtml(name)}</span><span class="fleet-id">${escapeHtml(String(id))}</span></span>
+          <span class="fleet-stat">gen <b>${escapeHtml(String(gen))}</b></span>
+          ${joining ? '<span class="fleet-joining" title="Joining hashtag group — deduping shared generations (do not disturb)">JOINING</span>' : ''}
+          <span class="fleet-stat fleet-pool" title="${escapeHtml(poolTitle(e))}">${poolBadges(e)}</span>
+        </div>
+        <div class="fleet-line fleet-line2">
+          <span class="fleet-stat fleet-best">best <b>${escapeHtml(best)}</b>${metricBits ? ' <span class="fleet-metrics">' + metricBits + '</span>' : ''}</span>
+          ${e.engine_error ? `<span class="fleet-error" title="${escapeHtml(e.engine_error)}">${escapeHtml(e.engine_error)}</span>` : ''}
+        </div>
+        ${hashtags.length ? `<div class="fleet-line fleet-line3">${hashtags.map(h => `<span class="chip tag-chip" title="Shares generations with same-code projects in #${escapeHtml(h)}">#${escapeHtml(h)}</span>`).join('')}</div>` : ''}
+      </div>
+      <span class="fleet-goal-slot">${goalBadge(e)}</span>
       <span class="fleet-actions">
         <button class="btn btn-sm" onclick="switchProject('${id}')">Select</button>
         <button class="btn btn-sm" onclick="fleetTogglePause('${id}', ${paused ? 'false' : 'true'})">${paused ? 'Resume' : 'Pause'}</button>
@@ -2232,7 +2243,7 @@ function projectRow(p, inSet) {
     <td class="col-state" onclick="event.stopPropagation()">${rowControls(p)}</td>
     <td class="col-project">
       <div class="proj-name">${escapeHtml(p.name)}${goalChip(p)}</div>
-      <div class="proj-sub"><span class="proj-id">${escapeHtml(p.id)}</span></div>
+      <div class="proj-sub"><span class="proj-id">${escapeHtml(p.id)}</span>${(p.hashtags || []).map(h => `<span class="chip tag-chip" title="Shares generations with same-code projects in #${escapeHtml(h)}">#${escapeHtml(h)}</span>`).join('')}</div>
       ${p.description ? `<div class="proj-desc">${escapeHtml(p.description)}</div>` : ''}
     </td>
     <td class="col-lang"><span class="lang-chip" title="${escapeHtml(p.language || '')}">${escapeHtml(p.language || '?')}</span></td>
@@ -3686,6 +3697,7 @@ function renderProjectConfig() {
   document.getElementById('pj-id').value = s.id;
   document.getElementById('pj-name').value = s.name || '';
   document.getElementById('pj-desc').value = s.description || '';
+  document.getElementById('pj-hashtags').value = (s.hashtags || []).map(t => '#' + t).join(', ');
   document.getElementById('pj-lang').value = s.language || 'c';
   document.getElementById('pj-artifact').value = s.artifact_name || 'program';
   document.getElementById('pj-hysteresis').value = (s.select && s.select.hysteresis) || 1.0001;
@@ -4209,6 +4221,8 @@ function collectProjectConfig() {
   projectConfigError = '';
   s.name = document.getElementById('pj-name').value;
   s.description = document.getElementById('pj-desc').value;
+  s.hashtags = (document.getElementById('pj-hashtags').value || '')
+    .split(',').map(x => x.trim()).filter(Boolean);
   s.language = document.getElementById('pj-lang').value;
   s.artifact_name = document.getElementById('pj-artifact').value;
   s.select = s.select || {}; s.select.hysteresis = parseFloat(document.getElementById('pj-hysteresis').value || '1.0001');

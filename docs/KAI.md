@@ -65,6 +65,7 @@ deliberately tolerant, because LLMs decorate everything:
 | `SMOKE [pid]` (also `ON <pid>`) | run the pipeline once on the baseline |
 | `SERVERS` | LLM servers with tier/smartness/cost/free slots |
 | `SETS [<pid>]`, `SETS ADD <sid> <pid>...`, `SETS REMOVE <sid> <pid>...`, `SETS SET <pid> <sid>[,<sid>...]\|none` | list sets or a project's memberships; add/remove projects or atomically replace one project's set memberships on the fly. Joining a running active workspace starts the project; leaving it stops the engine |
+| `HASHTAGS [<pid>]`, `HASHTAGS SET <pid> <tag>[,<tag>...]\|none` | list or change opt-in sharing hashtags (`#` optional). Same hashtag + same code identity shares one group-wide generation number; semantic-equal code is one generation; valid/constraint candidates are re-evaluated under each project's own goal/constraints, build/verify/score failures are inherited without re-running; joining shows transient `JOINING` only during the dedupe/backfill pass |
 | `MODELS [skill]` | per-(model, skill) scoreboard: attempts, one-shots, wins, $ — which model does what best |
 | `TOOLCHAINS` | per-language toolchain/compiler status |
 | `ESTIMATE <in> [<out>]` | per-server cost/time estimate for a call of that size |

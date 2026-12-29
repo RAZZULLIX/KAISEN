@@ -524,6 +524,7 @@ class DashboardServer:
         r.add_get("/api/projects/{pid}/spec", self._api_project_spec)
         r.add_put("/api/projects/{pid}/spec", self._api_project_spec_update)
         r.add_put("/api/projects/{pid}/goal", self._api_project_goal_update)
+        r.add_put("/api/projects/{pid}/hashtags", self._api_project_hashtags_update)
         r.add_put("/api/projects/{pid}/sets", self._api_project_sets_update)
         r.add_get("/api/projects/{pid}/best", self._api_project_best)
         r.add_get("/api/projects/{pid}/gen/{gen}", self._api_project_gen)
@@ -1157,6 +1158,7 @@ class DashboardServer:
         try:
             p = self.registry.get(pid)
             old_goal = (p.spec.get("goal") if p else None) or {}
+            old_hashtags = p.hashtags if p else []
             p = self.registry.update_spec(pid, spec)
             # Editing/removing a success goal must re-arm a project whose
             # old goal already fired (even if it later reverts to the same
@@ -1169,6 +1171,11 @@ class DashboardServer:
             if eng is not None:
                 try:
                     eng._refresh_spec()
+                    if p.hashtags != old_hashtags:
+                        threading.Thread(
+                            target=eng.backfill_shared_candidates,
+                            kwargs={"remove_existing": True},
+                            daemon=True).start()
                 except Exception:
                     pass
             warnings = self._write_spec_files(p, files, spec) if files else []
@@ -1214,7 +1221,7 @@ class DashboardServer:
         for pid in pids:
             if pid in self.engines:
                 eng = self.engines[pid]
-                if eng.engine_state in ("running", "paused"):
+                if eng.engine_state in ("running", "joining", "paused"):
                     continue
                 if getattr(eng.state, "goal_done", None) and eng.state.goal_done():
                     continue
@@ -1239,6 +1246,40 @@ class DashboardServer:
                 self._selected_project_id = started[0]
             self._persist_engine_pool()
         return started
+
+    async def _api_project_hashtags_update(self, request):
+        """Replace a project's sharing hashtags.  Body: {"hashtags": [...]}.
+        Accepts "#fast-main" or "fast-main"; stored canonical lower-case
+        without '#'.  Takes effect immediately for new shared generations."""
+        pid = request.match_info["pid"]
+        p = self.registry.get(pid)
+        if p is None:
+            return _json({"ok": False, "error": "project not found"}, 404)
+        data = await request.json()
+        raw = data.get("hashtags")
+        if not isinstance(raw, list):
+            return _json({"ok": False, "error": "hashtags must be a list"}, 400)
+        spec = {k: v for k, v in p.spec.items() if k != "dir"}
+        spec["hashtags"] = raw
+        try:
+            p = self.registry.update_spec(pid, spec)
+        except ValueError as e:
+            return _json({"ok": False, "error": str(e)}, 400)
+        eng = self.engines.get(pid)
+        if eng is not None:
+            try:
+                eng._refresh_spec()
+                # Dedupe/backfill can scan many historical runs; run it in
+                # the background so the API/UI can observe the JOINING state
+                # instead of blocking the server event loop.
+                threading.Thread(
+                    target=eng.backfill_shared_candidates,
+                    kwargs={"remove_existing": True},
+                    daemon=True).start()
+            except Exception:
+                pass
+        return _json({"ok": True, "hashtags": p.hashtags,
+                      "code_identity": p.code_identity})
 
     async def _api_project_sets_update(self, request):
         """Atomically set a project's set membership (on-the-fly add/remove).
@@ -1291,9 +1332,9 @@ class DashboardServer:
         if active and active in added:
             active_members = set_members(active, self.registry)
             fleet_running = any(
-                m in self.engines and self.engines[m].engine_state in ("running", "paused")
+                m in self.engines and self.engines[m].engine_state in ("running", "joining", "paused")
                 for m in active_members if m != pid
-            ) or (pid in self.engines and self.engines[pid].engine_state in ("running", "paused"))
+            ) or (pid in self.engines and self.engines[pid].engine_state in ("running", "joining", "paused"))
             if fleet_running and pid not in stopped:
                 started = self._start_engines_for_project_ids([pid])
         return _json({"ok": True, "tags": tags, "added": added,
@@ -1422,7 +1463,7 @@ class DashboardServer:
                 continue
             eng = self.engines.get(pid)
             if eng is not None:
-                if eng.engine_state in ("running", "paused"):
+                if eng.engine_state in ("running", "joining", "paused"):
                     continue    # already active in the pool
                 if getattr(eng.state, "goal_done", None) and eng.state.goal_done():
                     skipped.append(pid)
@@ -1507,7 +1548,7 @@ class DashboardServer:
             active_members = set_members(sid, self.registry)
             fleet_running = any(
                 m in self.engines
-                and getattr(self.engines[m], "engine_state", "") in ("running", "paused")
+                and getattr(self.engines[m], "engine_state", "") in ("running", "joining", "paused")
                 for m in active_members if m not in added
             )
             if fleet_running:

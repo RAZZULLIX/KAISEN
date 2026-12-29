@@ -39,10 +39,22 @@ from .state import ProjectState
 from .telegram import pin_message, send_file, send_message
 from .util import file_sha256, fmt_num, load_json, save_json
 
+# Outcomes worth putting in the hashtag pool. Valid candidates are
+# re-evaluated by each sibling project under its own constraints/goal;
+# build/verify/score failures are inherited (same code identity + harness,
+# so re-running them would only burn workers). `constraint_violated` is
+# deliberately EVALUATED by siblings: constraints differ per project.
+_SHARED_VALID_OUTCOMES = {"ok", "valid", "NEW_BEST", "baseline_reeval",
+                          "constraint_violated"}
+_SHARED_FAIL_OUTCOMES = {"build_fail", "verify_fail", "score_fail",
+                         "no_score", "protected_data_modified"}
+_SHARED_PUBLISH_OUTCOMES = _SHARED_VALID_OUTCOMES | _SHARED_FAIL_OUTCOMES
+
 # Engine states: the system's ACTUAL state (shown in the status pill).
 STATE_STOPPED = "stopped"    # hard stop: nothing runs until play
 STATE_STOPPING = "stopping"  # stop requested: cancelling in-flight work
 STATE_RUNNING = "running"    # generating freely
+STATE_JOINING = "joining"    # dedupe/backfill phase while joining a hashtag group
 STATE_PAUSING = "pausing"    # pause requested: drain in-flight, then paused
 STATE_PAUSED = "paused"      # drained, stays stopped until play
 
@@ -326,6 +338,11 @@ class ProjectEngine:
         # count — never N×workers.  This engine registers its handlers on
         # start() and unregisters on stop().
         self.pool = get_worker_pool()
+        # Optional candidate sharing: registry owns one pool shared by all
+        # projects.  Projects without hashtags never touch it.
+        self.shared_pool = getattr(self.registry, "shared_pool", None)
+        self._shared_lock = threading.Lock()
+        self._backfill_lock = threading.Lock()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._state = STATE_STOPPED
@@ -414,7 +431,7 @@ class ProjectEngine:
         """Start the engine.  `paused=True` boots the worker pool, pump
         and baseline evaluation but spawns NO producers — nothing
         generates until the user presses play."""
-        if self.engine_state == STATE_RUNNING:
+        if self.engine_state in (STATE_RUNNING, STATE_JOINING):
             return
         self._stop.clear()
         self._refresh_spec()
@@ -426,6 +443,13 @@ class ProjectEngine:
         self.state.data["active"] = True
         self.state.data["started_at"] = self.state.data.get("started_at") or time.time()
         self.state.save()
+        # Hashtag joins are retroactive: publish already-valid historical
+        # candidates so sibling projects can evaluate them under their own
+        # constraints/goals too (not only candidates generated from now on).
+        try:
+            self.backfill_shared_candidates()
+        except Exception as e:
+            self._log(f"shared backfill skipped: {e}")
         self._check_baseline_source()
         self._bootstrap_baseline()
         # Route THIS project's results/progress to this engine's handlers.
@@ -605,7 +629,7 @@ class ProjectEngine:
     # -- user controls (request semantics) --------------------------------
     def request_pause(self) -> bool:
         """Graceful pause: finish the active generation(s), then pause."""
-        if self.engine_state == STATE_RUNNING:
+        if self.engine_state in (STATE_RUNNING, STATE_JOINING):
             self._set_state(STATE_PAUSING)
             self.orchestrator.unregister_engine(self.project.id)
             self._log("pause requested — draining active generation")
@@ -638,6 +662,82 @@ class ProjectEngine:
     # baseline bootstrap
     # ======================================================================
 
+    def _next_generation(self) -> int:
+        """Next generation number. Projects sharing a hashtag + code
+        identity draw from the shared group counter so the SAME candidate
+        has the SAME generation number in every project; standalone projects
+        keep their local counter."""
+        pool = getattr(self, "shared_pool", None)
+        identity = self.project.code_identity
+        if pool is not None and self.project.hashtags and identity:
+            floor = int(self.state.data.get("generation", 0) or 0)
+            gen = pool.allocate_generation(identity, floor=floor)
+            self.state.data["generation"] = gen
+            return gen
+        return self.state.next_generation()
+
+    def _generation_used(self, gen: int) -> bool:
+        try:
+            g = int(gen)
+        except (TypeError, ValueError):
+            return True
+        if g <= 0:
+            return True
+        if (self.project.runs_dir / f"gen_{g:06d}").exists():
+            return True
+        if any(int(e.get("generation") or 0) == g for e in self.state.history):
+            return True
+        return False
+
+    def _align_generation_with_pool(self, gen: int, gen_dir: Path,
+                                    code: str) -> tuple:
+        """If this semantic code already has a shared generation number,
+        adopt that number (rename the fresh gen dir) instead of counting a
+        second generation for the same code. Returns (gen, gen_dir, entry)
+        where entry is the existing pool entry (or None)."""
+        pool = getattr(self, "shared_pool", None)
+        identity = self.project.code_identity
+        if pool is None or not self.project.hashtags or not identity:
+            return gen, gen_dir, None
+        sha = skills_mod.semantic_hash(code, self._code_lang)
+        existing = pool.lookup(identity, sha)
+        target = int((existing or {}).get("source_generation") or 0)
+        if target <= 0 or target == int(gen) or self._generation_used(target):
+            return gen, gen_dir, existing
+        new_dir = self.project.runs_dir / f"gen_{target:06d}"
+        try:
+            gen_dir.rename(new_dir)
+        except OSError:
+            return gen, gen_dir, existing
+        # Keep the local monotonic counter ahead of the old allocated gen;
+        # history/results for this candidate use the shared generation.
+        return target, new_dir, existing
+
+    def _inherit_shared_failure(self, entry: Dict[str, Any], gen: int) -> None:
+        """Record a shared build/verify/score failure without re-running it."""
+        provenance = {
+            "project": entry.get("source_project", ""),
+            "generation": entry.get("source_generation"),
+            "sha": entry.get("sha", ""),
+            "hashtags": entry.get("hashtags", []),
+        }
+        outcome = str(entry.get("source_outcome") or "shared_fail")
+        if gen > int(self.state.data.get("generation", 0) or 0):
+            self.state.data["generation"] = gen
+        self.state.append_history({
+            "generation": gen,
+            "outcome": outcome,
+            "shared_from": provenance,
+            "detail": (f"SHARED[{provenance['project']}/gen"
+                       f"{provenance['generation']}] inherited failure "
+                       "(not re-run; same code identity/build harness)"),
+        })
+        self.state.save()
+        self.results.append({"generation": gen, "outcome": outcome})
+        self._emit_state()
+        self._log(f"gen {gen}: shared {outcome} inherited from "
+                  f"{provenance['project']} gen {provenance['generation']}")
+
     def _bootstrap_baseline(self) -> None:
         if self.state.best.get("fitness") is not None:
             return
@@ -649,7 +749,7 @@ class ProjectEngine:
         if not src.exists():
             self._log(f"baseline source missing: {src}")
             return
-        gen = self.state.next_generation()
+        gen = self._next_generation()
         gen_dir = self._make_gen_dir(gen)
         candidate = gen_dir / f"candidate{self._code_ext}"
         shutil.copy2(src, candidate)
@@ -664,18 +764,48 @@ class ProjectEngine:
         while not self._stop.is_set() and not (stop_event is not None and stop_event.is_set()):
 
             try:
-                if self.engine_state in (STATE_PAUSING, STATE_PAUSED, STATE_STOPPING, STATE_STOPPED):
+                if self.engine_state in (STATE_PAUSING, STATE_PAUSED, STATE_STOPPING, STATE_STOPPED, STATE_JOINING):
                     time.sleep(1.0)
                     continue
                 self._refresh_spec()
                 self._check_baseline_source()
+                # Hashtag sharing: if another project with the same hashtag
+                # and code identity published a valid candidate we have not
+                # evaluated yet, score it here under THIS project's metrics,
+                # constraints and goal instead of spending an LLM call.
+                shared = self._take_shared_candidate()
+                if shared is not None:
+                    src_gen = int(shared.get("source_generation") or 0)
+                    if src_gen > 0 and not self._generation_used(src_gen):
+                        gen = src_gen
+                        if gen > int(self.state.data.get("generation", 0) or 0):
+                            self.state.data["generation"] = gen
+                    else:
+                        gen = self._next_generation()
+                    gen_dir = self._make_gen_dir(gen)
+                    candidate = gen_dir / f"candidate{self._code_ext}"
+                    candidate.write_text(shared["code"], encoding="utf-8")
+                    provenance = {
+                        "project": shared.get("source_project", ""),
+                        "generation": shared.get("source_generation"),
+                        "sha": shared.get("sha", ""),
+                        "hashtags": shared.get("hashtags", []),
+                    }
+                    (gen_dir / "source.txt").write_text(
+                        f"shared_from {provenance['project']} gen "
+                        f"{provenance['generation']} sha={provenance['sha']} "
+                        f"hashtags={','.join(provenance['hashtags'])}\n",
+                        encoding="utf-8")
+                    self._submit(gen, str(candidate), gen_dir,
+                                 gen_time=None, shared_from=provenance)
+                    continue
                 # GENERATIONS ARE NEVER QUEUED.  A generation is a
                 # zero-second decision: the producer keeps generating, and
                 # the only thing that queues is the WORKER JOB it produces.
                 # The pool bounds that queue globally (the total worker
                 # allowance) and dispatches it round-robin between projects,
                 # so a slow harness can never turn into a stalled producer.
-                gen = self.state.next_generation()
+                gen = self._next_generation()
                 gen_dir = self._make_gen_dir(gen)
                 champion_path = self._champion_path()
                 code = self._champion_code()
@@ -755,13 +885,23 @@ class ProjectEngine:
                         time.sleep(2.0)
                         continue
                     extracted = candidates[0]
+                    extracted = skills_mod.ensure_headers(extracted, self._code_lang)
+                    # Shared generation identity: semantic-equal code is ONE
+                    # shared generation (same number in every hashtag sibling).
+                    old_gen = gen
+                    gen, gen_dir, pool_entry = self._align_generation_with_pool(
+                        gen, gen_dir, extracted)
+                    if gen != old_gen:
+                        self._gen_server[gen] = self._gen_server.pop(old_gen, None)
+                    if pool_entry and str(pool_entry.get("source_outcome") or "") in _SHARED_FAIL_OUTCOMES:
+                        self._inherit_shared_failure(pool_entry, gen)
+                        continue
                     # Queue the remaining candidate blocks (best-first: the
                     # first is the latest block currently submitted).  If the
                     # build fails after the deterministic autofix is
                     # exhausted, the result handler pops the next and retries.
                     with self._lock:
                         self._candidate_queue[gen] = candidates[1:]
-                    extracted = skills_mod.ensure_headers(extracted, self._code_lang)
                     bad = skills_mod.find_dangerous(extracted, self._code_lang, allow=self._danger_allowlist())
                     if bad:
                         self.state.append_history({"generation": gen, "outcome": "rejected_dangerous", "gen_time": llm_time, "detail": bad})
@@ -801,6 +941,170 @@ class ProjectEngine:
             except Exception as e:
                 self._log(f"producer error: {e}")
                 time.sleep(2.0)
+
+    def backfill_shared_candidates(self, remove_existing: bool = False) -> int:
+        """JOINING phase: publish historical candidates, semantic-dedupe
+        them into the hashtag pool and reserve every own run hash as
+        already tested.  This is the only place the engine shows JOINING;
+        the state lasts just for this dedupe pass (not a timer/long wait)
+        and producers stand aside until it completes."""
+        pool = getattr(self, "shared_pool", None)
+        if pool is None or not self.project.hashtags or not self.project.code_identity:
+            return 0
+        # One dedupe pass at a time per engine. A second trigger while the
+        # first is still running is a no-op (JOINING is a transient phase,
+        # not a state the project should repeatedly bounce through).
+        if not self._backfill_lock.acquire(blocking=False):
+            return 0
+        try:
+            prev = self._state
+            joining = prev == STATE_RUNNING
+            if joining:
+                self._set_state(STATE_JOINING)
+            try:
+                return self._backfill_shared_candidates_impl(remove_existing)
+            finally:
+                if joining and self._state == STATE_JOINING:
+                    self._set_state(STATE_RUNNING)
+        finally:
+            self._backfill_lock.release()
+
+    def _backfill_shared_candidates_impl(self, remove_existing: bool = False) -> int:
+        pool = getattr(self, "shared_pool", None)
+        if pool is None or not self.project.hashtags or not self.project.code_identity:
+            return 0
+        if remove_existing:
+            pool.remove_project(self.project.id)
+        seen_file = self.project.path / "seen_hashes.json"
+        seen = set(load_json(seen_file, []) or [])
+        # Outcome/metrics map: results.csv has all generations even when the
+        # history ring has rolled; state.history carries richer details.
+        hist_by_gen: Dict[int, Dict[str, Any]] = {}
+        for entry in self.state.history:
+            try:
+                hist_by_gen[int(entry.get("generation") or 0)] = entry
+            except (TypeError, ValueError):
+                pass
+        results_by_gen: Dict[int, Dict[str, Any]] = {}
+        for row in self.results.read():
+            try:
+                results_by_gen[int(row.get("generation") or 0)] = row
+            except (TypeError, ValueError):
+                pass
+        valid_outcomes = set(_SHARED_PUBLISH_OUTCOMES)
+        published = 0
+        runs_dir = self.project.runs_dir
+        if runs_dir.exists():
+            for gen_dir in sorted(runs_dir.glob("gen_*")):
+                try:
+                    gen = int(gen_dir.name[4:])
+                except ValueError:
+                    continue
+                cand = gen_dir / f"candidate{self._code_ext}"
+                if not cand.is_file():
+                    continue
+                try:
+                    code = cand.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                if not code.strip():
+                    continue
+                h = skills_mod.semantic_hash(code, self._code_lang)
+                seen.add(h)
+                hist = hist_by_gen.get(gen) or {}
+                row = results_by_gen.get(gen) or {}
+                outcome = str(hist.get("outcome") or row.get("outcome") or "")
+                if outcome not in valid_outcomes:
+                    continue
+                if hist.get("shared_from"):
+                    # Already a shared copy handled by its source project.
+                    continue
+                metrics = hist.get("metrics") or {}
+                if not metrics:
+                    schema = (self.project.spec.get("metrics") or {})
+                    metrics = {k: row[k] for k in schema if k in row and row[k] != ""}
+                pool.publish(self.project, gen, code,
+                             metrics=metrics, outcome=outcome, sha=h)
+                published += 1
+        save_json(seen_file, sorted(seen))
+        if published:
+            self._log(f"shared backfill: published {published} historical candidate(s)")
+        return published
+
+    def _take_shared_candidate(self) -> Optional[Dict[str, Any]]:
+        """Consume one unseen compatible candidate from the hashtag pool.
+
+        The hash is reserved in this project's seen_hashes.json immediately
+        (under a lock) so parallel producers never score the same shared
+        candidate twice.  The candidate still goes through THIS project's
+        guardrails and own pipeline; only the code is shared, not the score.
+        """
+        pool = getattr(self, "shared_pool", None)
+        if pool is None or not self.project.hashtags or not self.project.code_identity:
+            return None
+        with self._shared_lock:
+            seen_file = self.project.path / "seen_hashes.json"
+            seen = set(load_json(seen_file, []) or [])
+            while True:
+                entry = pool.take(self.project, seen)
+                if entry is None:
+                    return None
+                code = str(entry.get("code") or "")
+                if not code.strip():
+                    continue
+                h = skills_mod.semantic_hash(code, self._code_lang)
+                if h in seen:
+                    continue
+                seen.add(h)
+                # A pool entry written by a non-engine publisher may carry a
+                # raw sha; reserve it too so take() can never return it again.
+                if entry.get("sha"):
+                    seen.add(str(entry["sha"]))
+                save_json(seen_file, sorted(seen))
+                if str(entry.get("source_outcome") or "") in _SHARED_FAIL_OUTCOMES:
+                    src_gen = int(entry.get("source_generation") or 0)
+                    self._inherit_shared_failure(
+                        entry, src_gen if src_gen > 0 else self._next_generation())
+                    continue
+                if code.strip() == self._champion_code().strip():
+                    continue
+                bad = skills_mod.find_dangerous(code, self._code_lang,
+                                                allow=self._danger_allowlist())
+                if bad:
+                    self._log(f"shared candidate rejected by guardrails: {bad}")
+                    continue
+                violation = self._scope_check(code) or self._diff_check(code)
+                if violation:
+                    self._log(f"shared candidate {violation}")
+                    continue
+                return {**entry, "code": code, "hash": h}
+
+    def _publish_shared(self, gen: int, job: Optional[Dict[str, Any]],
+                        result: Dict[str, Any]) -> None:
+        """Publish a candidate (valid or shareable failure) to this
+        project's hashtag groups."""
+        pool = getattr(self, "shared_pool", None)
+        if pool is None or not job or job.get("baseline") or job.get("shared_from"):
+            return
+        if str(result.get("outcome") or "") not in _SHARED_PUBLISH_OUTCOMES:
+            return
+        if not self.project.hashtags or not self.project.code_identity:
+            return
+        candidate = job.get("candidate")
+        if not candidate:
+            gen_dir = job.get("gen_dir")
+            if gen_dir:
+                candidate = str(Path(gen_dir) / f"candidate{self._code_ext}")
+        if not candidate:
+            return
+        try:
+            code = Path(candidate).read_text(encoding="utf-8")
+        except OSError:
+            return
+        pool.publish(self.project, gen, code,
+                     metrics=result.get("metrics") or {},
+                     outcome=result.get("outcome"),
+                     sha=skills_mod.semantic_hash(code, self._code_lang))
 
     def _submit(self, gen: int, candidate: str, gen_dir: Path, baseline: bool = False,
                 gen_time: Optional[float] = None, **extra: Any) -> None:
@@ -898,9 +1202,11 @@ class ProjectEngine:
         return {"score_abort": rules}
     def submit_custom_code(self, code: str, source: str = "user", language: Optional[str] = None) -> Dict[str, Any]:
         lang = language or self._code_lang
-        gen = self.state.next_generation()
+        gen = self._next_generation()
         gen_dir = self._make_gen_dir(gen)
         code = skills_mod.ensure_headers(code, lang)
+        gen, gen_dir, _pool_entry = self._align_generation_with_pool(
+            gen, gen_dir, code)
         bad = skills_mod.find_dangerous(code, lang, allow=self._danger_allowlist())
         if bad:
             raise ValueError(f"rejected dangerous code: {bad}")
@@ -1108,7 +1414,7 @@ class ProjectEngine:
             self._baseline_reeval_pending = False
             self._log(f"baseline re-evaluation skipped: baseline source missing: {src}")
             return
-        gen = self.state.next_generation()
+        gen = self._next_generation()
         gen_dir = self._make_gen_dir(gen)
         candidate = gen_dir / f"candidate{self._code_ext}"
         shutil.copy2(src, candidate)
@@ -1449,6 +1755,10 @@ class ProjectEngine:
                 entry["detail"] = "BASELINE FAILED: " + entry["detail"]
             elif reeval:
                 entry["detail"] = "BASELINE RE-EVALUATION FAILED: " + entry["detail"]
+            # Share shareable build/verify/score failures so same-code
+            # siblings inherit them without re-running the same work.
+            if outcome in _SHARED_FAIL_OUTCOMES:
+                self._publish_shared(gen, job, result)
             self.state.append_history(entry)
             self.state.save()
             self.results.append({**{"generation": gen, "outcome": outcome, "gen_time": gen_time}, **metrics})
@@ -1457,6 +1767,10 @@ class ProjectEngine:
             self._maybe_llm_repair(gen, job, result, baseline)
             return
 
+        # Share the valid candidate with sibling projects that edit the same
+        # code under the same hashtag.  Their own constraints/goals decide
+        # whether it becomes useful there.
+        self._publish_shared(gen, job, result)
         # HARD CONSTRAINTS: a metric with a `constraint` REJECTS the
         # candidate outright — no fitness weighting compensates. This is
         # where "without changing the output" is enforced, not begged.
@@ -1521,6 +1835,12 @@ class ProjectEngine:
             "metrics": metrics,
             "gen_time": gen_time,
         }
+        if job and job.get("shared_from"):
+            shared_from = job["shared_from"]
+            entry["shared_from"] = shared_from
+            entry["detail"] = (
+                f"SHARED[{shared_from.get('project')}/gen"
+                f"{shared_from.get('generation')}] " + entry["detail"])
         fixes = result.get("build_fixes") or []
         if fixes:
             entry["detail"] = "AUTOFIX[" + ", ".join(fixes) + "] " + entry["detail"]

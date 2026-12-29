@@ -112,6 +112,17 @@ its tag — projects are never deleted by it.  Definitions live in
 `sets.json` (gitignored); the active workspace survives restarts and
 the engine pool restores only inside it.  Design: `docs/SETS.md`.
 
+ **HASHTAGS — sharing generations between same-code projects.**  Optional
+`hashtags: ["fast-main"]` in a project spec (UI Project settings, KAI
+`HASHTAGS`, API `PUT /api/projects/<id>/hashtags`). Projects with a common
+hashtag AND the same code identity (baseline + build harness) share group-wide
+generation numbers: semantic-equal code is one generation, valid and
+constraint-violated candidates are evaluated once by each receiver under its own
+prompt/constraints/metrics/goal, and build/verify/score failures are inherited
+without re-running.  Joining triggers a one-time dedupe/backfill pass shown as
+transient engine state `JOINING`; hashtag/prompt/constraint/goal edits apply
+live.  Without hashtags nothing changes.  Design: `docs/SHARING.md`.
+
 **EXPORT / IMPORT — `.kaisen.zip` bundles.**  One portable file for a
 project OR a whole set.  By default the export is FULL: definition +
 harness + prompts + baseline, plus the CURRENT BEST (everything `best/`
@@ -229,8 +240,9 @@ projects/<id>/
 | `id` | `[a-z0-9_-]+`, unique |
 | `name` | display name |
 | `description` | free text |
-| `tags` | set membership: `[set-id, ...]` — the project belongs to every set it is tagged with; `[]` = default view (§4, `docs/SETS.md`). Managed by the sets API, never by spec saves |
-| `language` | any of the 23 languages (§19) |
+ | `tags` | set membership: `[set-id, ...]` — the project belongs to every set it is tagged with; `[]` = default view (§4, `docs/SETS.md`). Managed by the sets API, never by spec saves |
+ | `hashtags` | opt-in generation-sharing group: `["fast-main", ...]` (leading `#` accepted, normalized lower-case). Same hashtag + same code identity shares candidates; each project scores them under its own goal/constraints (`docs/SHARING.md`, KAI `HASHTAGS`) |
+ | `language` | any of the 23 languages (§19) |
 | `artifact_name` | output file name of the build step |
 | `steps.build` | one build command: `program`, `args`, `timeout`, `memory_limit_mb` |
 | `steps.verify` | list of verify commands (same shape); all must pass |

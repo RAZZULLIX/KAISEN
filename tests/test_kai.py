@@ -860,6 +860,27 @@ def test_sets_errors_surface_from_api_and_usage():
 
 
 # ----------------------------------------------------------------------
+# HASHTAGS — sharing groups
+# ----------------------------------------------------------------------
+
+def test_hashtags_list_show_and_set():
+    s = _session({
+        ("GET", "/api/projects"): {"projects": [
+            {"id": "a", "hashtags": ["fast-main"]},
+            {"id": "b", "hashtags": []},
+        ]},
+        ("PUT", "/api/projects/a/hashtags"): lambda call: {
+            "ok": True, "hashtags": ["fast-main", "x"]},
+    })
+    assert s.dispatch("HASHTAGS") == "OK a=#fast-main"
+    assert s.dispatch("HASHTAGS a") == "OK a: hashtags #fast-main"
+    assert s.dispatch("HASHTAGS b") == "OK b: hashtags none"
+    out = s.dispatch("HASHTAGS SET a #fast-main,#x")
+    assert out == "OK a: hashtags #fast-main, #x"
+    assert s.client.calls[-1] == ("PUT", "/api/projects/a/hashtags",
+                                  {"hashtags": ["#fast-main", "#x"]})
+
+
 # SUCCESS — the goal: criterion, actions, custom message, attachments
 # ----------------------------------------------------------------------
 

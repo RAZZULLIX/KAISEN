@@ -462,6 +462,24 @@ def test_spec_save_preserves_tags(api, registry):
     assert _rows_by_id(base)["keep-tag"]["description"] == "edited in the GUI"
 
 
+def test_project_hashtags_update_live(api, registry):
+    """Hashtags update on the fly through the API (same path as KAI/UI):
+    normalized, persisted, and invalid values rejected without changes."""
+    _, base = api
+    registry.create("hs-proj", {**_spec("hs-proj"),
+                                 "hashtags": ["#Fast-Main"]})
+    r = requests.put(base + "/api/projects/hs-proj/hashtags",
+                     json={"hashtags": ["#Fast-Main", "#x_y"]}, timeout=5)
+    d = r.json()
+    assert r.status_code == 200 and d["ok"]
+    assert d["hashtags"] == ["fast-main", "x_y"]
+    assert _disk_spec(registry, "hs-proj")["hashtags"] == ["fast-main", "x_y"]
+    r = requests.put(base + "/api/projects/hs-proj/hashtags",
+                     json={"hashtags": ["bad tag"]}, timeout=5)
+    assert r.status_code == 400 and r.json()["ok"] is False
+    assert _rows_by_id(base)["hs-proj"]["hashtags"] == ["fast-main", "x_y"]
+
+
 # ----------------------------------------------------------------------
 # 5. Workspace isolation — entering stops everything outside the set
 # ----------------------------------------------------------------------

@@ -713,9 +713,14 @@ img.footer-mark { height: 14px; width: 14px; object-fit: cover; border-radius: 3
 /* active engines fleet panel */
 #fleet-panel { margin-top: 20px; }
 #fleet-rows { display: flex; flex-direction: column; gap: 8px; }
-.fleet-row { display: flex; align-items: center; gap: 14px; flex-wrap: nowrap; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: rgba(255,255,255,0.02); }
+.fleet-row { display: flex; align-items: stretch; gap: 14px; flex-wrap: nowrap; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: rgba(255,255,255,0.02); }
 .fleet-row:hover { border-color: var(--border2); background: rgba(255,255,255,0.04); }
-.fleet-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; background: var(--muted); }
+.fleet-main { display: flex; flex-direction: column; justify-content: center; gap: 4px; flex: 1 1 auto; min-width: 0; }
+.fleet-line { display: flex; align-items: center; gap: 14px; flex-wrap: nowrap; min-width: 0; min-height: 18px; }
+.fleet-line3 { flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: var(--fs-xs); }
+.fleet-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; align-self: center; background: var(--muted); }
+.fleet-dot.joining { background: var(--accent); }
+.fleet-joining { font-size: var(--fs-xs); color: var(--accent); font-family: monospace; letter-spacing: .04em; white-space: nowrap; }
 .fleet-dot.running { background: var(--accent); box-shadow: 0 0 10px rgba(0,232,124,0.8); animation: pulse 2s infinite; }
 .fleet-dot.paused { background: var(--warning); box-shadow: 0 0 10px rgba(255,190,61,0.7); }
 .fleet-dot.stopped { background: #555; }
@@ -726,12 +731,13 @@ img.footer-mark { height: 14px; width: 14px; object-fit: cover; border-radius: 3
 .fleet-stat { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
 .fleet-stat b { color: var(--text2); font-weight: 600; }
 .fleet-metrics { color: var(--muted); font-family: monospace; }
+.fleet-goal-slot { display: flex; align-items: center; align-self: center; flex: 0 0 auto; min-width: 0; }
 .fleet-goal { white-space: nowrap; flex: 0 0 auto; }
 .fleet-goal { color: var(--muted); font-family: monospace; }
 .fleet-goal.met { color: var(--accent); font-weight: 600; }
 .fleet-error { font-size: var(--fs-xs); color: var(--danger); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px; }
 .fleet-best { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.fleet-actions { margin-left: auto; flex: 0 0 auto; display: flex; gap: 8px; }
+.fleet-actions { margin-left: auto; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; align-self: stretch; }
 .fleet-empty { height: auto; padding: 28px 0; }
 
 /* config editors */

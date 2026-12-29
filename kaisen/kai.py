@@ -277,6 +277,12 @@ BARE command lines, never prefixed with OK. Commands (case-insensitive):
                               active workspace stops their engine
   SETS SET <pid> <sid>[,<sid>...] | SETS SET <pid> none
                               atomically replace a project's set membership
+  HASHTAGS [<pid>]            list project sharing hashtags, or one project's
+  HASHTAGS SET <pid> <tag>[,<tag>...] | HASHTAGS SET <pid> none
+                              set sharing hashtags (same hashtag + same code
+                              -> projects share generated candidates; each
+                              project still evaluates them under its own
+                              goal/constraints)
   LOGS [pid] [lines <n>] [grep <text>]
                              recent engine log lines (default 100). grep is a
                              case-insensitive substring; bare word = project id
@@ -352,6 +358,7 @@ ALIASES: Dict[str, List[str]] = {
     "MODELCHECK": ["MODELCHECK", "CHECKMODEL", "MCHECK"],
     "SERVERS": ["SERVERS", "LLM", "BACKENDS"],
     "SETS": ["SETS", "WORKSPACES", "WORKSPACE", "MEMBERSHIP", "MEMBERS"],
+    "HASHTAGS": ["HASHTAGS", "HASHTAG"],
     "MODELS": ["MODELS", "SCOREBOARD", "RANKINGS"],
     "TOOLCHAINS": ["TOOLCHAINS", "TOOLS", "COMPILERS", "LANGTOOLS"],
     "AUTOFIX": ["AUTOFIX", "FIXER"],
@@ -537,7 +544,7 @@ class KaiSession:
             else:
                 active_pipelines = sum(int(e.get("parallel_gens", 0) or 0)
                                        for e in (act.get("engines") or [])
-                                       if e.get("engine_state") == "running")
+                                       if e.get("engine_state") in ("running", "joining"))
                 lines.append(f"LLM PIPELINES {active_pipelines}/{total} active "
                              f"({inflight}/{total} slots in flight)")
         except KaiError:
@@ -1549,6 +1556,40 @@ class KaiSession:
         lines.append(f"FREE SLOTS {free_total}")
         return "\n".join(lines)
 
+    def cmd_hashtags(self, arg: str) -> str:
+        """HASHTAGS [<pid>] | SET <pid> <tag>[,<tag>...]|none — inspect or
+        change the opt-in candidate-sharing hashtags (same hashtag + same
+        code identity shares generated code; scores stay per-project)."""
+        text = (arg or "").strip()
+        parts = text.split()
+        if len(parts) >= 3 and parts[0].upper() == "SET":
+            pid, raw = parts[1], parts[2]
+            tags = [] if raw.lower() in ("none", "-", "[]") else [
+                x for x in re.split(r"[,\s]+", raw) if x]
+            res = self.client.call("PUT", f"/api/projects/{pid}/hashtags",
+                                   {"hashtags": tags}, read_timeout=30.0)
+            if not res.get("ok"):
+                raise KaiError(str(res.get("error") or "hashtag update failed"))
+            hs = res.get("hashtags") or []
+            return f"OK {pid}: hashtags {', '.join('#'+h for h in hs) if hs else 'none'}"
+        data = self.client.call("GET", "/api/projects", read_timeout=10.0)
+        rows = data.get("projects") or []
+        if len(parts) == 1:
+            pid = parts[0]
+            row = next((r for r in rows if r.get("id") == pid), None)
+            if row is None:
+                raise KaiError(f"project '{pid}' not found")
+            hs = row.get("hashtags") or []
+            return f"OK {pid}: hashtags {', '.join('#'+h for h in hs) if hs else 'none'}"
+        if parts:
+            raise KaiError("HASHTAGS [<pid>] | HASHTAGS SET <pid> <tag>[,<tag>...]|none")
+        tagged = [(r.get("id"), r.get("hashtags") or []) for r in rows
+                  if r.get("hashtags")]
+        if not tagged:
+            return "OK no project hashtags"
+        return "OK " + "; ".join(f"{pid}={','.join('#'+h for h in hs)}"
+                                 for pid, hs in tagged)
+
     def cmd_sets(self, arg: str) -> str:
         """SETS [<pid>] | ADD <sid> <pid>... | REMOVE <sid> <pid>... |
         SET <pid> <sid>[,<sid>...]|none — inspect or change set membership."""
@@ -2159,6 +2200,8 @@ class KaiSession:
                 return self.cmd_servers(rest)
             if cmd == "SETS":
                 return self.cmd_sets(rest)
+            if cmd == "HASHTAGS":
+                return self.cmd_hashtags(rest)
             if cmd == "LOGS":
                 return self.cmd_logs(rest)
             if cmd == "MODELCHECK":
