@@ -879,7 +879,7 @@ function renderFleet(engines) {
     const proj = (projectsData || []).find(p => p.id === id);
     const hashtags = (proj && proj.hashtags) || [];
     const row = document.createElement('div');
-    row.className = 'fleet-row';
+    row.className = 'fleet-row' + (id === activeProjectId ? ' selected' : '');
     row.innerHTML = `
       <span class="fleet-dot ${stateCls}"></span>
       <div class="fleet-main">

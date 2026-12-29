@@ -715,6 +715,7 @@ img.footer-mark { height: 14px; width: 14px; object-fit: cover; border-radius: 3
 #fleet-rows { display: flex; flex-direction: column; gap: 8px; }
 .fleet-row { display: flex; align-items: stretch; gap: 14px; flex-wrap: nowrap; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: rgba(255,255,255,0.02); }
 .fleet-row:hover { border-color: var(--border2); background: rgba(255,255,255,0.04); }
+.fleet-row.selected { border-color: var(--accent); background: rgba(0,232,124,0.15); box-shadow: 0 0 10px rgba(0,232,124,0.4); }
 .fleet-main { display: flex; flex-direction: column; justify-content: center; gap: 4px; flex: 1 1 auto; min-width: 0; }
 .fleet-line { display: flex; align-items: center; gap: 14px; flex-wrap: nowrap; min-width: 0; min-height: 18px; }
 .fleet-line3 { flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: var(--fs-xs); }
