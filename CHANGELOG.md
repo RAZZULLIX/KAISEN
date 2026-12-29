@@ -188,6 +188,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dedupe/backfill pass. Hashtag edits, prompts, constraints and goals all
   apply without a server restart.
 
+- **Per-project prompt output format override.** A project can override the
+  built-in prompt blocks by placing `<name>.md` in `prompts/blocks/` and can
+  set `prompts.generation_boost` to replace the hardcoded full-program tail.
+  This enables unified-diff projects (small focused patches applied to a
+  fixed baseline) instead of forcing models to reproduce huge files and
+  lookup tables.
 - **Pending worker jobs survive a crash or server restart.** Submitted jobs
   are journaled under `projects/<id>/pending_jobs.json` and removed only
   after their result is applied; restarting KAISEN re-submits untested

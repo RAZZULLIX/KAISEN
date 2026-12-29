@@ -1903,6 +1903,10 @@ class ProjectEngine:
             default_structural=(["contract", "metrics", "memory", "current_code", "output_format"]
                                 + (["scope"] if scope else [])),
         )
+        custom_boost = (spec.get("prompts") or {}).get("generation_boost")
+        if custom_boost is not None:
+            boost = skills_mod.substitute(str(custom_boost), variables)
+            return (prompt + "\n\n" + boost) if boost.strip() else prompt
         tier = detect_tier(self.orchestrator.active_config)
         return prompt + "\n\n" + generation_boost(tier, self._code_lang)
 
