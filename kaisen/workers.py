@@ -283,9 +283,13 @@ class WorkerPool:
         # other (rotation), instead of one project racing ahead.
         self._served: Dict[str, int] = {}
         self._handed: Dict[int, str] = {}
+        self._handed_job: Dict[int, str] = {}
+        self._handed_at: Dict[int, float] = {}
         self._limits: Dict[str, Dict[str, Any]] = {}
         self._sched = threading.Condition()
         self._dispatcher: Optional[threading.Thread] = None
+        self._pump_stop = threading.Event()
+        self._pump_thread: Optional[threading.Thread] = None
         # Result callbacks run on their own thread, NEVER on the pump thread.
         # A result handler may call submit() to retry another candidate; if
         # submit() hits the global cap it waits for a hand-out to finish.
@@ -309,7 +313,8 @@ class WorkerPool:
                  reserve_workers: Optional[int] = None) -> None:
         """Route this project's results/progress to its engine's handlers
         and record its OPTIONAL worker knobs.  The pool is shared: dispatch
-        is keyed by project_id."""
+        is keyed by project_id; limits are opt-in pins/caps and omitted
+        arguments leave an existing setting alone."""
         with self._lock:
             h = self._handlers.setdefault(str(project_id), {})
             if result_handler is not None:
@@ -381,6 +386,35 @@ class WorkerPool:
         with self._lock:
             self._target = max(self._target, min(count, cap))
             self._top_up()
+        self._ensure_pump_thread()
+
+    def _ensure_pump_thread(self) -> None:
+        """Process-wide drain thread for results/progress.
+
+        The pool must never depend on an engine pump thread staying alive:
+        stale hand-outs leave every worker idle while the scheduler thinks
+        all jobs are running.
+        """
+        if self._pump_thread is not None and self._pump_thread.is_alive():
+            return
+        self._pump_stop.clear()
+        self._pump_thread = threading.Thread(
+            target=self._pool_pump_loop, name="kaisen-worker-pump", daemon=True)
+        self._pump_thread.start()
+
+    def _pool_pump_loop(self) -> None:
+        while not self._pump_stop.is_set():
+            try:
+                self.pump()
+            except Exception as e:
+                self._log_pool_error("pump", e)
+            self._pump_stop.wait(0.05)
+
+    def _log_pool_error(self, where: str, err: Exception) -> None:
+        try:
+            print(f"[KAISEN] worker pool {where} error: {err!r}", flush=True)
+        except Exception:
+            pass
 
     def max_count(self) -> int:
         try:
@@ -523,6 +557,10 @@ class WorkerPool:
         # Shutdown intent: no re-queueing (the process is going away and
         # the jobs die with it — re-queueing would just delay the exit).
         self._clear_scheduler()
+        self._pump_stop.set()
+        t = self._pump_thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=1.0)
         with self._callback_cv:
             self._callback_stop.set()
             self._callback_q.clear()
@@ -699,6 +737,14 @@ class WorkerPool:
                 self._order.append(proj)          # back of the rotation
             wid = free[0]
             self._handed[wid] = proj
+            self._handed_job[wid] = str(job.get("job_id") or "")
+            self._handed_at[wid] = time.time()
+            st = self._workers_state.get(wid)
+            if st is not None:
+                # Dispatched but not yet started: do not let the stale
+                # recovery mistake a queued hand-out for a lost result.
+                st["status"] = "starting"
+                st["job_id"] = str(job.get("job_id") or "")
             self._running[proj] = self._running.get(proj, 0) + 1
             self._served[proj] = self._served.get(proj, 0) + 1
             self.jobs_q.put(job)
@@ -737,6 +783,8 @@ class WorkerPool:
         dispatcher pile jobs onto a busy project).  Called with `_sched`
         held."""
         proj = self._handed.pop(worker_id, None) or project
+        self._handed_job.pop(worker_id, None)
+        self._handed_at.pop(worker_id, None)
         if proj is None:
             return
         left = self._running.get(proj, 1) - 1
@@ -748,25 +796,32 @@ class WorkerPool:
     # -- queue draining ----------------------------------------------------
 
     def pump(self) -> None:
-        """Drain queues (call periodically from the main loop)."""
-        try:
-            while True:
+        """Drain progress/result queues and recover stale hand-outs.
+
+        Each message is isolated: one bad callback/message must never abort
+        the whole drain loop and leave workers idle with hand-outs stuck.
+        """
+        while True:
+            try:
                 msg = self.progress_q.get_nowait()
+            except Exception:
+                break
+            try:
                 # Worker state must ALWAYS track progress — the dashboard
                 # polls list_workers(); the per-project callback is extra.
                 self._apply_progress(msg)
                 with self._lock:
                     h = self._handlers.get(str(msg.get("project_id") or ""))
                 if h and h.get("progress"):
-                    try:
-                        h["progress"](msg)
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-        try:
-            while True:
+                    h["progress"](msg)
+            except Exception as e:
+                self._log_pool_error("progress", e)
+        while True:
+            try:
                 msg = self.results_q.get_nowait()
+            except Exception:
+                break
+            try:
                 # A delivered result retires the job's payload copy AND the
                 # worker's job_id claim: the kill/requeue path must not
                 # re-run a job whose result is already on the way.
@@ -783,14 +838,46 @@ class WorkerPool:
                 if wid is not None:
                     with self._sched:
                         self._finish_handout(wid)
-                        self._dispatch()
                         self._sched.notify_all()
                 with self._lock:
                     h = self._handlers.get(str(msg.get("project_id") or ""))
                 if h and h.get("result"):
                     self._enqueue_callback(h["result"], msg)
-        except Exception:
-            pass
+            except Exception as e:
+                self._log_pool_error("result", e)
+        try:
+            self._recover_stale_handouts()
+        except Exception as e:
+            self._log_pool_error("stale recovery", e)
+
+    def _recover_stale_handouts(self) -> None:
+        """Re-queue a job whose worker finished but whose result hand-out
+        was never closed (lost result message).  A worker marked idle for
+        more than 5s while still holding a hand-out means the pool would
+        otherwise stay wedged forever."""
+        now = time.time()
+        with self._sched:
+            changed = False
+            for wid, proj in list(self._handed.items()):
+                st = self._workers_state.get(wid)
+                if not st or st.get("status") != "idle":
+                    continue
+                if now - self._handed_at.get(wid, now) < 5.0:
+                    continue
+                job_id = self._handed_job.get(wid)
+                job = self._job_payloads.get(job_id) if job_id else None
+                self._finish_handout(wid, proj)
+                self._log_pool_error(
+                    "stale handout",
+                    RuntimeError(f"worker={wid} project={proj} job={job_id}"))
+                if job is not None:
+                    self._q.setdefault(proj, collections.deque()).appendleft(job)
+                    if proj not in self._order:
+                        self._order.append(proj)
+                changed = True
+            if changed:
+                self._dispatch()
+                self._sched.notify_all()
 
     def _enqueue_callback(self, handler: Callable[[Dict[str, Any]], None],
                           msg: Dict[str, Any]) -> None:
@@ -837,6 +924,13 @@ class WorkerPool:
         st = self._workers_state[wid]
         extra = msg.get("extra") or {}
         stage = msg.get("stage") or "idle"
+        # A late `idle` beat from the PREVIOUS job can arrive after dispatch
+        # already handed this worker its next job.  It has no job_id; do not
+        # mark the new hand-out idle (that would trip stale recovery and
+        # duplicate work).
+        if stage == "idle" and not extra and wid in self._handed \
+                and st.get("status") == "starting":
+            return
         st["stage"] = stage
         st["status"] = "idle" if stage == "idle" else "running"
         if stage == "idle":

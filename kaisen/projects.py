@@ -252,12 +252,20 @@ class Project:
 
     @property
     def default_parallel_gens(self) -> int:
-        """Startup sizing priority: project spec > config defaults > 1."""
+        """Startup sizing priority: project spec > config defaults > 1.
+
+        `0` / `"auto"` means AUTO: use the total configured LLM slot
+        capacity so all available slots are shared evenly across projects.
+        """
         from .config import get_config
         spec_n = (self.spec.get("engine") or {}).get("parallel_gens")
+        if spec_n in (0, "0", "auto", "AUTO"):
+            return 0
         if spec_n:
             return max(1, int(spec_n))
         cfg_n = get_config().engine.get("default_parallel_gens")
+        if cfg_n in (0, "0", "auto", "AUTO"):
+            return 0
         if cfg_n:
             return max(1, int(cfg_n))
         return 1

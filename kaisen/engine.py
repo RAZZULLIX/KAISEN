@@ -363,6 +363,7 @@ class ProjectEngine:
         self._baseline_reeval_pending = False
         self._worker_count = worker_count
         self._parallel_gens = 1
+        self._auto_gens = False
         # OPTIONAL per-project pool knobs (project spec engine.max_parallel /
         # engine.reserve).  Defaults: no cap, no reservation — the pool is
         # shared and generations rotate between projects.
@@ -438,12 +439,27 @@ class ProjectEngine:
         if self._pump_thread is None or not self._pump_thread.is_alive():
             self._pump_thread = threading.Thread(target=self._pump_loop, daemon=True)
             self._pump_thread.start()
-        self._parallel_gens = max(1, int(parallel_gens))
+        try:
+            pg = int(parallel_gens)
+        except (TypeError, ValueError):
+            pg = 0
+        auto_gens = pg <= 0
+        if auto_gens:
+            # AUTO: enough pipelines to fill every configured LLM slot;
+            # the orchestrator's fair queue shares them equally among
+            # running projects.
+            pg = self.orchestrator.configured_parallel_capacity()
+        self._parallel_gens = max(1, pg)
+        self._auto_gens = auto_gens
         # Re-read the optional share knobs (a spec edit applies on restart).
         self._max_parallel = self.project.max_parallel
         self._reserve = self.project.reserve
         self._max_workers = self.project.max_workers
         self._reserve_workers = self.project.reserve_workers
+        if paused:
+            self.orchestrator.unregister_engine(self.project.id)
+        else:
+            self.orchestrator.register_engine(self.project.id, auto=auto_gens)
         if not paused:
             self._ensure_producers(self._parallel_gens)
         self._log("engine started (paused — press play)" if paused else "engine started")
@@ -468,9 +484,18 @@ class ProjectEngine:
 
     def set_parallel_gens(self, n: int) -> int:
         """Adjust the number of PARALLEL GENERATIONS for this project at
-        runtime (how many generations may stream at once).  Returns the
-        effective count."""
-        n = max(1, int(n))
+        runtime (how many generations may stream at once).  `0` = auto
+        (total configured LLM slot capacity).  Returns the effective count."""
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            n = 0
+        auto_gens = n <= 0
+        if auto_gens:
+            n = self.orchestrator.configured_parallel_capacity()
+        n = max(1, n)
+        self._auto_gens = auto_gens
+        self.orchestrator.register_engine(self.project.id, auto=auto_gens)
         self._ensure_producers(n)
         retired: List[int] = []
         while len(self._producer_threads) > n:
@@ -572,6 +597,7 @@ class ProjectEngine:
         self._running = False
         self.state.data["active"] = False
         self.state.save()
+        self.orchestrator.unregister_engine(self.project.id)
         self._set_state(STATE_STOPPED)
         self._log("engine stopped")
 
@@ -581,6 +607,7 @@ class ProjectEngine:
         """Graceful pause: finish the active generation(s), then pause."""
         if self.engine_state == STATE_RUNNING:
             self._set_state(STATE_PAUSING)
+            self.orchestrator.unregister_engine(self.project.id)
             self._log("pause requested — draining active generation")
             # A paused engine produces no generations: its endpoint
             # reservations go back to the pool so ACTIVE engines can use
@@ -597,9 +624,10 @@ class ProjectEngine:
         st = self.engine_state
         if st in (STATE_PAUSING, STATE_PAUSED):
             self._set_state(STATE_RUNNING)
+            self.orchestrator.register_engine(self.project.id, auto=self._auto_gens)
             self._ensure_producers(self._parallel_gens)
         elif st in (STATE_STOPPED, STATE_STOPPING):
-            self.start(parallel_gens=self._parallel_gens)
+            self.start(parallel_gens=0 if self._auto_gens else self._parallel_gens)
         return True
 
     def request_stop(self) -> bool:

@@ -210,6 +210,9 @@ BARE command lines, never prefixed with OK. Commands (case-insensitive):
                              REMEMBER it: the size survives a restart, so
                              KAI and the GUI always agree. Without <n> it
                              reports the size + this project's job limits.
+                             Workers are SHARED by every active project:
+                             per-project max/reserve_workers are opt-in pins
+                             only (standard projects leave them unset).
   SUCCESS [<metric> <op> <value> [THEN a,b]] | MESSAGE [<text>] | ATTACH <a,b> | CLEAR | OFF
                              the project's SUCCESS GOAL.  Bare SUCCESS shows
                              it (criterion, actions, message, attachments,
@@ -525,11 +528,18 @@ class KaiSession:
             total = sum(max(1, int(s.get("max_concurrent", 1) or 1))
                         for s in servers if s.get("enabled", True) and s.get("online") is not False)
             inflight = sum(int(s.get("inflight", 0) or 0) for s in servers if s.get("enabled", True))
-            active_pipelines = sum(int(e.get("parallel_gens", 0) or 0)
-                                   for e in (act.get("engines") or [])
-                                   if e.get("engine_state") == "running")
-            lines.append(f"LLM PIPELINES {active_pipelines}/{total} active "
-                         f"({inflight}/{total} slots in flight)")
+            llm_act = act.get("llm")
+            if isinstance(llm_act, dict) and "live_generations" in llm_act:
+                live = llm_act.get("live_generations") or {}
+                active_pipelines = sum(int(v) for v in live.values()) if isinstance(live, dict) else 0
+                lines.append(f"LLM PIPELINES {active_pipelines} running "
+                             f"({inflight}/{total} slots in flight)")
+            else:
+                active_pipelines = sum(int(e.get("parallel_gens", 0) or 0)
+                                       for e in (act.get("engines") or [])
+                                       if e.get("engine_state") == "running")
+                lines.append(f"LLM PIPELINES {active_pipelines}/{total} active "
+                             f"({inflight}/{total} slots in flight)")
         except KaiError:
             pass
         best = st.get("best") or {}
@@ -926,13 +936,13 @@ class KaiSession:
         if res.get("error"):
             raise KaiError(str(res["error"]))
         size = res.get("workers")
-        parts = [f"OK worker pool {size if size is not None else '?'} process(es)"]
+        parts = [f"OK worker pool {size if size is not None else '?'} process(es) — SHARED by all active projects"]
         if count is not None:
             parts.append("— remembered across restarts")
         lim = res.get("limits") or {}
         if lim:
             parts.append(f"| {res.get('project_id') or 'project'}: max jobs "
-                         f"{lim.get('max_workers') or 'no cap'}, reserved "
+                         f"{lim.get('max_workers') or 'no cap (shared)'}, reserved "
                          f"{lim.get('reserve_workers') or 'none'}")
         return " ".join(parts)
 

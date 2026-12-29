@@ -97,6 +97,14 @@ tolerated on input; a session remembers the project, staged baseline, and
 the in-flight run. `RUN` reports progress in *scored* generations (the
 queue counter can run ahead of the workers).
 
+**Standard scheduling is fully shared:** every running project draws LLM
+generation slots from the same pool — auto-sized with
+`engine.parallel_gens: 0` so all configured slots stay busy and are
+distributed round-robin/evenly whether there are more projects than slots or
+more slots than projects. The worker pool is shared the same way; each
+project's `max_workers`/`reserve_workers` settings are opt-in pins only, and
+standard projects leave them unset. See `docs/KAI.md` and `docs/SETS.md`.
+
 Agent-writer notes: for local llama.cpp servers the raw `/completion`
 endpoint applies no server-side chat template — but KAISEN frames every
 instruct model's prompt in ITS OWN native chat format (the resolved

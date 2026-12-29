@@ -1501,6 +1501,11 @@ class ModelOrchestrator:
         # instead of the first project taking the pool.
         self._need: dict[str, int] = {}
         self._need_order: list[str] = []
+        # Running engines + auto-generation flag.  AUTO projects
+        # (`engine.parallel_gens: 0`) have no fixed cap: their fair share is
+        # recomputed from the number of running projects so 8 projects on 13
+        # slots take 2/2/.../1 instead of the first project grabbing all 13.
+        self._engine_auto: dict[str, bool] = {}
         # Rate limit for on-demand reprobing (see _kick_reprobe).  Its OWN
         # lock: the caller already holds `_lock`, which is not reentrant.
         self._kick_lock = threading.Lock()
@@ -1692,6 +1697,38 @@ class ModelOrchestrator:
         with `self._lock` held."""
         if self._layout_src != (id(self._servers), id(self._active_ids)):
             self._rebuild_layout()
+
+    def register_engine(self, engine_key: str, auto: bool = False) -> None:
+        """Record a running engine for fair auto-generation sharing."""
+        with self._lock:
+            self._engine_auto[str(engine_key)] = bool(auto)
+        with self._free_slot:
+            self._free_slot.notify_all()
+
+    def unregister_engine(self, engine_key: str) -> None:
+        """An engine stopped/paused: remove it from the fair-share roster."""
+        with self._lock:
+            self._engine_auto.pop(str(engine_key), None)
+        with self._free_slot:
+            self._free_slot.notify_all()
+
+    def configured_parallel_capacity(self) -> int:
+        """Total configured slots across active, enabled servers.
+
+        Used for `engine.parallel_gens: 0` ("auto"): each project gets
+        enough producer pipelines to take every available slot, while the
+        fair service queue below distributes those slots evenly across all
+        running projects (fewer projects => each takes more slots; more
+        projects than slots => round-robin time-share)."""
+        with self._lock:
+            self._ensure_layout()
+            total = 0
+            for sid in self._active_ids:
+                srv = self._servers.get(sid)
+                if srv is None or not srv.enabled:
+                    continue
+                total += max(1, int(srv.max_concurrent or 1))
+            return max(1, total)
 
     def _reload_servers(self) -> None:
         with self._lock:
@@ -2394,6 +2431,34 @@ class ModelOrchestrator:
                         and self._live.get(engine_key, 0) >= int(max_parallel):
                     self._need_served(engine_key)
                     return None
+                # AUTO fair share (`engine.parallel_gens: 0`): all running
+                # projects share the configured slots equally.  Without
+                # this, the first engine restored grabbed every free slot
+                # before the other engines' producer threads started.
+                if self._engine_auto.get(engine_key):
+                    total_slots = 0
+                    for sid2 in self._active_ids:
+                        srv2 = self._servers.get(sid2)
+                        if srv2 is not None and srv2.enabled:
+                            total_slots += max(1, int(srv2.max_concurrent or 1))
+                    total_slots = max(1, total_slots)
+                    auto_keys = [k for k, is_auto in self._engine_auto.items() if is_auto]
+                    n_eng = max(1, len(auto_keys))
+                    floor_share = max(1, total_slots // n_eng)
+                    ceil_share = max(floor_share, (total_slots + n_eng - 1) // n_eng)
+                    live_now = self._live.get(engine_key, 0)
+                    # Everyone gets floor_share before anyone gets an extra
+                    # slot; extras are capped at ceil_share.  On 13 slots / 8
+                    # auto projects this is 2/2/2/2/2/1/1/1, never 6 projects
+                    # taking 2 each while the last project waits at 0.
+                    if live_now >= ceil_share:
+                        self._need_served(engine_key)
+                        return None
+                    if live_now >= floor_share and any(
+                            self._live.get(k, 0) < floor_share
+                            for k in auto_keys if k != engine_key):
+                        self._need_served(engine_key)
+                        return None
                 # OPT-IN RESERVATION (`engine.reserve: true`): this project
                 # HOLDS its endpoint across generations, so its pipelines
                 # always have a server.  Held slots are off-limits to every

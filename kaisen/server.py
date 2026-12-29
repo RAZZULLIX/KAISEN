@@ -309,6 +309,20 @@ class DashboardServer:
             return
         engines = data.get("engines") or {}
         restored = 0
+        # Pre-register the whole restored roster BEFORE any engine starts its
+        # producer threads.  Otherwise the first restored engine's 13
+        # pipelines could grab every LLM slot before engine #2 even exists,
+        # defeating auto fair sharing for the whole run.
+        for pid0, info0 in engines.items():
+            try:
+                project0 = registry.get(pid0)
+                if project0 is None or not self._in_active_workspace(project0):
+                    continue
+                pg0 = int(info0.get("parallel_gens")
+                          or project0.default_parallel_gens or 0)
+                self._shared_orchestrator().register_engine(pid0, auto=(pg0 <= 0))
+            except Exception:
+                continue
         for pid, info in engines.items():
             try:
                 project = registry.get(pid)
@@ -3060,8 +3074,11 @@ class DashboardServer:
         Body: {"parallel_gens": N, "project_id": "?",
                "max_parallel": N|null, "reserve": bool}"""
         data = await request.json() if request.can_read_body else {}
+        raw_n = data.get("parallel_gens", 1) if isinstance(data, dict) else 1
+        if raw_n in ("auto", "AUTO", None, ""):
+            raw_n = 0
         try:
-            n = int(data.get("parallel_gens", 1) or 1) if isinstance(data, dict) else 1
+            n = int(raw_n)
         except (TypeError, ValueError):
             n = 1
         pid = str(data.get("project_id") or "") if isinstance(data, dict) else ""

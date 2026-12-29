@@ -179,7 +179,9 @@ workspace) and project Settings has a **Success goal** editor backed by
   and HTTP API).
 - Set-level aggregate scoreboard (cross-project score comparison).
 - Set export/import.
-- Per-set engine sizing (workers/gens caps live per project as today).
+- Per-set engine sizing caps: standard projects share the process-wide LLM
+  slots and worker pool fairly; per-project `max_parallel`, `max_workers`
+  and `reserve_workers` are opt-in pins only.
 - Editing `tags` from the project spec editor (membership is managed from
   the set UI).
 

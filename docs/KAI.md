@@ -47,12 +47,12 @@ deliberately tolerant, because LLMs decorate everything:
 | Command | Effect |
 |---|---|
 | `PROJECT <id>` | select the session project (must exist) |
-| `STATUS` | engine + pool overview, per-project; includes `LLM PIPELINES x/y active (z/y slots in flight)` — x/y = pipelines of RUNNING engines (a paused engine holds none), z/y = requests in flight across the servers (server-wide, so it counts non-KAISEN traffic too) |
+| `STATUS` | engine + pool overview, per-project; includes `LLM PIPELINES x running (z/y slots in flight)` — x = generations currently in flight (auto-sized pipelines share all available slots), z/y = requests in flight across the servers (server-wide, so it counts non-KAISEN traffic too) |
 | `SPEC [id]` | the project's spec: steps, metrics, the prompt goal, and the SUCCESS goal (`SUCCESS <metric> <op> <value> THEN <actions> [MET gen N]` — the criterion that ends the project) |
-| `RUN [<n>] [FOR <secs>] [WITH <k>] [ON <pid>]` | start evolution (forever by default), background. `<n>` = stop after n SCORED generations; `FOR <secs>` = time budget (paused time excluded — only burns while the engine runs); both = whichever comes first |
-| `RUN ALL [FOR <secs>] [WITH <k>]` | start every pool member at once — same budget and `k` parallel generations each; everything about multi-engine mode is optional |
+| `RUN [<n>] [FOR <secs>] [WITH <k>] [ON <pid>]` | start evolution (forever by default), background. `<n>` = stop after n SCORED generations; `FOR <secs>` = time budget (paused time excluded — only burns while the engine runs); both = whichever comes first. Without `WITH`, AUTO generation sizing shares all available LLM slots evenly across running projects |
+| `RUN ALL [FOR <secs>] [WITH <k>]` | start every pool member at once — same budget; without `WITH`, all projects share all available LLM slots evenly; with `WITH <k>`, each gets `k` pipelines |
 | `BUDGET` | the in-flight run's budget: scored so far vs target + time remaining |
-| `WORKERS <n> [ON <pid>]` | resize the SHARED worker pool (the same knob as the dashboard's worker chip); the size is REMEMBERED across restarts. With no `<n>`: report the size + this project's job limits |
+| `WORKERS <n> [ON <pid>]` | resize the SHARED worker pool (the same knob as the dashboard's worker chip); the size is REMEMBERED across restarts. Workers are shared across every project; per-project `max_workers`/`reserve_workers` are opt-in pins only. With no `<n>`: report the size + this project's job limits |
 | `SUCCESS [<metric> <op> <value> [THEN a,b]]`, `MESSAGE [<text>]`, `ATTACH <names>`, `CLEAR`, `OFF` | the project's SUCCESS goal: show it (criterion, actions, message, attachments, `MET gen N on <date>`), set the criterion/actions, write the custom Telegram message (multi-line via `MESSAGE` + lines + `END`), choose attachments (`champion`, `llm_output`, `prompt`), clear the message/attachments, or remove the goal |
 | `TELEGRAM [STATUS\|LOAD\|CHECK]` | the Telegram channel: whether the token/chat are set and where from; `LOAD` imports `KAISEN_TG_TOKEN` and `KAISEN_TG_CHAT_ID` into `secrets.json`; `CHECK` verifies the token with `getMe`.  Typing the token or the chat id through KAI is refused on purpose — a secret must not land in a session log |
 | `BUDGET SERVER [<sid>] [SET max_tokens <n> reset <r> [max_generations <n>]]` | per-server usage budget (optional): caps tokens/generations inside a reset window; an exhausted server drops out of routing until it rolls over. `n` = `1000000` / `1M` / `2.5M`; `r` = `30s` / `5m` / `12h` / `3d` / `1w` / `12:00:00` (= 12h). Blank clears a limit |
@@ -91,6 +91,28 @@ deliberately tolerant, because LLMs decorate everything:
   the dashboard always agree. `SPEC` and `STATUS` report the live values;
   the project spec's `engine.workers` / `engine.parallel_gens` remain the
   startup defaults they fall back to for a project that never ran.
+
+### Shared pools and standard scheduling
+
+- **LLM generations are a shared pool.** Every running project requests
+  slots from the same process-wide orchestrator. Standard project specs set
+  `engine.parallel_gens: 0` (AUTO): each project has enough producer
+  pipelines to fill every configured LLM slot, and the fair service queue
+  distributes available slots **evenly** across running projects:
+  - fewer projects than slots: every project gets its round-robin turn and
+    extra slots are distributed evenly (a single project uses all available
+    slots);
+  - more projects than slots: all slots stay busy and projects take turns
+    round-robin, so no project can hog the pool.
+  Explicit `RUN WITH <k>` or `engine.parallel_gens: <k>` remains available
+  when a project intentionally wants a fixed pipeline count.
+- **Workers are a shared pool too.** One worker pool serves every project;
+  jobs rotate between projects and no worker belongs to a project. The
+  `engine.workers` field only asks the shared pool to be at least that big
+  (the pool never allocates N×workers). Per-project `engine.max_workers`
+  and `engine.reserve_workers` are **opt-in pins/caps** only; standard
+  projects leave them unset (0/null) so all workers stay available to all
+  projects.
 - Multi-line commands (`BASELINE`, `CANDIDATE`) end with a line that is
   exactly `END`.
 - `FACTORY`
