@@ -893,10 +893,9 @@ select, textarea, input[type="text"], input[type="number"], input[type="password
 
 /* As a first-class view inside .main, flush with the content edges. */
 #view-config.settings-bar { margin: -24px -32px 0; }
-/* The head (title | tabs | actions) aligns with the centered settings
-   column instead of hugging the page's left edge — the controls used to
-   float left-of-centre above centered panels. */
-.settings-bar-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; max-width: 1030px; padding-right: 6px; margin: 0 auto; }
+/* The head (title | tabs | actions) spans the same full-width column as
+   the settings cards, matching the dashboard panels. */
+.settings-bar-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; max-width: none; padding-right: 6px; margin: 0; }
 .settings-bar-title { font-size: var(--fs-sm); font-weight: 600; letter-spacing: 0.16em; color: var(--text2); text-transform: uppercase; }
 .settings-tabs { display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; }
 .settings-bar-actions { display: flex; gap: 10px; align-items: center; }
@@ -906,16 +905,13 @@ select, textarea, input[type="text"], input[type="number"], input[type="password
   margin-top: 12px;
   max-height: calc(100vh - 250px);
   overflow-y: auto;
-  padding-right: 6px;
   scrollbar-width: thin;
   scrollbar-color: var(--border2) transparent;
 }
 
-.settings-grid { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: start; max-width: 1024px; margin: 0 auto; }
-/* EVERY settings tab uses the General tab's centred 1024 column — the
-   other tabs used to flex the whole viewport while General sat in a
-   narrow centred column (two layout styles in one view). */
-.settings-content .tab-content { max-width: 1024px; margin: 0 auto; }
+.settings-grid { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: start; max-width: none; margin: 0; }
+/* EVERY settings tab fills the view width, matching the dashboard cards. */
+.settings-content .tab-content { max-width: none; margin: 0; }
 /* Dense tables inside the settings column: the server registry has 13
    columns and must fit the unified width without hiding State/Stats. */
 #cfg-servers .iteration-table th, #cfg-servers .iteration-table td { padding: 6px 6px; font-size: var(--fs-xs); }
