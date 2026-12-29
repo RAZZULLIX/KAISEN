@@ -79,6 +79,11 @@ class ProjectState:
         fired = self.data.get("goal") or {}
         return bool(fired.get("met")) and fired.get("signature") == signature
 
+    def clear_goal(self) -> None:
+        """Forget the goal latch (goal removed or changed by the user)."""
+        self.data["goal"] = {}
+        self.save()
+
     def set_goal_met(self, signature: str, descriptor: Dict[str, Any], detail: str) -> None:
         self.data["goal"] = {
             "signature": signature,

@@ -70,6 +70,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuilt Server resolves it by id, and a failed edit rolls the key
   back.  The old inline label-rename (✎ → text input) is gone.
 
+- **On-the-fly goal editing and per-project set membership.** Project
+  settings now includes a **Success goal** editor (metric, comparison,
+  target, stop/ping/telegram actions) backed by
+  `PUT /api/projects/{id}/goal`; changing or removing a goal clears its
+  fired latch so it re-arms cleanly. A project row's **Manage sets…**
+  action opens a multi-select set editor backed by
+  `PUT /api/projects/{id}/sets`, which applies membership atomically
+  without restarting the server — leaving the active running workspace
+  stops the engine, joining one starts it. Adding members to a running
+  set also boots them immediately.
+
 ### Changed
 
 - **The zero-time cheat is now impossible.**  A candidate that skips the
@@ -148,6 +159,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the trio for engine state.
 
 ### Fixed
+
+- **Shared worker pool could deadlock when a result handler re-submitted
+  work.** `WorkerPool.pump()` ran project result callbacks inline. A
+  callback could fall back to another candidate and call `submit()`, which
+  blocks at the global worker cap waiting for a hand-out to finish — while
+  the pump thread was the only path draining results and releasing those
+  hand-outs. Workers went idle with stale hand-outs, queued jobs froze,
+  and no new LLM requests started. Result callbacks now run on a dedicated
+  `kaisen-worker-callbacks` thread; `pump()` only performs bookkeeping and
+  enqueues callbacks.
+
+- **Long source files were truncated in the champion prompt.** The prompt
+  builder always sliced the last 30,000 characters, so files such as a
+  59 KB model header lost their includes and produced invalid candidates.
+  `data.code_char_limit` now controls the limit per project (default
+  30,000) and is also honored by the repair path.
+
+- **Project guardrails rejected the fixed production baseline.** The
+  danger scanner now accepts a per-project `guardrails.allow_extra`
+  allowlist, so baseline API calls such as temp-file `unlink(` / `system(`
+  do not reject every candidate.
+
+- **Generic goal expansion could contradict explicit targets.** The
+  automatic SPEED/MEMORY directive appender now skips goals that already
+  state explicit `target`/`goal` constraints.
 
 - **The pill told the truth about a mixed engine pool.**  With several
   engines in different states the label collapsed to "SYSTEM — N

@@ -302,7 +302,7 @@ def extract_function_names(code: str, language: str = "c") -> set:
     return names
 
 
-def find_dangerous(code: str, language: str = "c") -> Optional[str]:
+def find_dangerous(code: str, language: str = "c", allow: Optional[List[str]] = None) -> Optional[str]:
     """Return the first dangerous API call found, or None.
 
     Layer 1: the per-language pattern table (substring scan).  Layer 2:
@@ -315,8 +315,9 @@ def find_dangerous(code: str, language: str = "c") -> Optional[str]:
     lang = normalize_lang(language)
     patterns = DANGER_BY_LANG.get(lang, GENERIC_DANGER)
     low = code.lower()
+    allowed = {str(x).lower() for x in (allow or [])}
     for p in patterns:
-        if p.lower() in low:
+        if p.lower() in low and p.lower() not in allowed:
             return p
     if lang in ("c", "cpp", "cuda"):
         # fopen / freopen with a WRITE-capable mode (w, a, +) — reading is fine.

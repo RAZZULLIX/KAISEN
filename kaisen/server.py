@@ -25,9 +25,9 @@ except ImportError:  # pragma: no cover
     web = None
 
 from .config import TEMP_ROOT, FrameworkConfig, PROJECTS_DIR, get_config, save_secret, load_secrets
-from . import telegram
+from . import telegram, goals as goals_mod
 from .budget import Budget
-from .engine import STATE_PAUSED, STATE_STOPPED, STATE_STOPPING, ProjectEngine
+from .engine import STATE_PAUSED, STATE_STOPPED, STATE_STOPPING, EngineEvent, ProjectEngine
 from .bundle import (BundleError, build_project_bundle, build_set_bundle,
                      read_bundle)
 from .projects import ProjectRegistry
@@ -509,6 +509,8 @@ class DashboardServer:
         r.add_post("/kai", self._api_kai)
         r.add_get("/api/projects/{pid}/spec", self._api_project_spec)
         r.add_put("/api/projects/{pid}/spec", self._api_project_spec_update)
+        r.add_put("/api/projects/{pid}/goal", self._api_project_goal_update)
+        r.add_put("/api/projects/{pid}/sets", self._api_project_sets_update)
         r.add_get("/api/projects/{pid}/best", self._api_project_best)
         r.add_get("/api/projects/{pid}/gen/{gen}", self._api_project_gen)
         r.add_post("/api/projects/{pid}/smoke", self._api_project_smoke)
@@ -1139,11 +1141,150 @@ class DashboardServer:
         if bad:
             return _json({"ok": False, "error": f"guardrail blocked pipeline: {bad}"}, 400)
         try:
+            p = self.registry.get(pid)
+            old_goal = (p.spec.get("goal") if p else None) or {}
             p = self.registry.update_spec(pid, spec)
+            # Editing/removing a success goal must re-arm a project whose
+            # old goal already fired (even if it later reverts to the same
+            # condition).  Clear the latch whenever the goal signature moves.
+            new_goal = (p.spec.get("goal") or {})
+            eng = self.engines.get(pid)
+            if goals_mod.signature(old_goal) != goals_mod.signature(new_goal):
+                st = eng.state if eng is not None and hasattr(eng, "state") else ProjectState(p)
+                st.clear_goal()
+            if eng is not None:
+                try:
+                    eng._refresh_spec()
+                except Exception:
+                    pass
             warnings = self._write_spec_files(p, files, spec) if files else []
             return _json({"ok": True, "spec": p.spec, "warnings": warnings})
         except ValueError as e:
             return _json({"ok": False, "error": str(e)}, 400)
+
+    async def _api_project_goal_update(self, request):
+        """Sibling of the spec PUT for changing ONLY the success goal.
+        Body: {"when": {...}, "then": [...], ...} or {"goal": {...}}.
+        Editing/removing a goal clears its latch so it re-arms cleanly."""
+        pid = request.match_info["pid"]
+        try:
+            p = self.registry.require(pid)
+        except KeyError:
+            return _json({"ok": False, "error": "project not found"}, 404)
+        data = await request.json()
+        goal = data.get("goal", data)
+        if not isinstance(goal, dict):
+            return _json({"ok": False, "error": "goal must be an object"}, 400)
+        spec = {k: v for k, v in p.spec.items() if k != "dir"}
+        old_goal = spec.get("goal") or {}
+        spec["goal"] = goal
+        try:
+            p = self.registry.update_spec(pid, spec)
+        except ValueError as e:
+            return _json({"ok": False, "error": str(e)}, 400)
+        eng = self.engines.get(pid)
+        if goals_mod.signature(old_goal) != goals_mod.signature(p.spec.get("goal") or {}):
+            st = eng.state if eng is not None and hasattr(eng, "state") else ProjectState(p)
+            st.clear_goal()
+        if eng is not None:
+            try:
+                eng._refresh_spec()
+            except Exception:
+                pass
+        return _json({"ok": True, "spec": p.spec,
+                      "goal": ProjectState(p).goal_snapshot()})
+
+    def _start_engines_for_project_ids(self, pids: List[str]) -> List[str]:
+        """Boot member engines that are not already running (or goal-done)."""
+        started: List[str] = []
+        for pid in pids:
+            if pid in self.engines:
+                eng = self.engines[pid]
+                if eng.engine_state in ("running", "paused"):
+                    continue
+                if getattr(eng.state, "goal_done", None) and eng.state.goal_done():
+                    continue
+                eng.start(getattr(eng, "_parallel_gens", 0) or eng.project.default_parallel_gens,
+                          paused=False)
+                started.append(pid)
+                continue
+            try:
+                project, reg = self._registry_for(pid)
+            except KeyError:
+                continue
+            eng = ProjectEngine(project, self._shared_orchestrator(), reg,
+                                worker_count=project.default_workers,
+                                events=EngineEvent())
+            if eng.state.goal_done():
+                continue
+            eng.start(project.default_parallel_gens, paused=False)
+            self.engines[pid] = eng
+            started.append(pid)
+        if started:
+            if self._selected_project_id not in self.engines:
+                self._selected_project_id = started[0]
+            self._persist_engine_pool()
+        return started
+
+    async def _api_project_sets_update(self, request):
+        """Atomically set a project's set membership (on-the-fly add/remove).
+        Body: {"set_ids": ["set-a", ...]}.  Unknown set ids are rejected.
+        Leaving the ACTIVE workspace stops the project's engine; joining an
+        ACTIVE set that is already running boots the project on the fly."""
+        pid = request.match_info["pid"]
+        p = self.registry.get(pid)
+        if p is None:
+            return _json({"ok": False, "error": "project not found"}, 404)
+        data = await request.json()
+        raw_ids = data.get("set_ids")
+        if not isinstance(raw_ids, list):
+            return _json({"ok": False, "error": "set_ids must be a list"}, 400)
+        desired: List[str] = []
+        for sid in raw_ids:
+            sid = str(sid)
+            if not self.sets.exists(sid):
+                return _json({"ok": False, "error": f"set not found: {sid}"}, 400)
+            if sid not in desired:
+                desired.append(sid)
+        current = project_tags(p)
+        for sid in list(current):
+            if sid not in desired:
+                remove_tag(p, sid)
+        added: List[str] = []
+        for sid in desired:
+            if sid not in current:
+                add_tag(p, sid)
+                added.append(sid)
+        tags = project_tags(p)
+        active = self.sets.active()
+        still_in = (active in tags) if active else (not tags)
+        stopped: List[str] = []
+        if not still_in:
+            eng = self.engines.pop(pid, None)
+            if eng is not None:
+                try:
+                    eng.stop()
+                except Exception:
+                    pass
+                stopped.append(pid)
+                if self._selected_project_id == pid:
+                    nxt = self._fallback_engine()
+                    self._selected_project_id = nxt.project.id if nxt else None
+                self._persist_engine_pool()
+        started: List[str] = []
+        # Joining the active set while its fleet is already running: start
+        # this project on the fly.  Joining an idle/stopped set only tags it.
+        if active and active in added:
+            active_members = set_members(active, self.registry)
+            fleet_running = any(
+                m in self.engines and self.engines[m].engine_state in ("running", "paused")
+                for m in active_members if m != pid
+            ) or (pid in self.engines and self.engines[pid].engine_state in ("running", "paused"))
+            if fleet_running and pid not in stopped:
+                started = self._start_engines_for_project_ids([pid])
+        return _json({"ok": True, "tags": tags, "added": added,
+                      "removed": [s for s in current if s not in desired],
+                      "stopped": stopped, "started": started})
 
     @staticmethod
     def _write_spec_files(p, files: Dict[str, str], spec: Dict[str, Any]) -> List[str]:
@@ -1345,7 +1486,22 @@ class DashboardServer:
         if missing:
             return _json({"ok": False, "added": added,
                           "error": "unknown projects: " + ", ".join(missing)}, 400)
-        return _json({"ok": True, "added": added})
+        started: List[str] = []
+        if self.sets.active() == sid and added:
+            # The set is already running in the workspace: newly added
+            # projects join the live fleet instead of waiting for Start set.
+            active_members = set_members(sid, self.registry)
+            fleet_running = any(
+                m in self.engines
+                and getattr(self.engines[m], "engine_state", "") in ("running", "paused")
+                for m in active_members if m not in added
+            )
+            if fleet_running:
+                started = self._start_engines_for_project_ids(added)
+        out = {"ok": True, "added": added}
+        if started:
+            out["started"] = started
+        return _json(out)
 
     async def _api_sets_member_remove(self, request):
         sid = request.match_info["sid"]

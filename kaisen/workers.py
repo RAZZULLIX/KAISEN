@@ -286,6 +286,15 @@ class WorkerPool:
         self._limits: Dict[str, Dict[str, Any]] = {}
         self._sched = threading.Condition()
         self._dispatcher: Optional[threading.Thread] = None
+        # Result callbacks run on their own thread, NEVER on the pump thread.
+        # A result handler may call submit() to retry another candidate; if
+        # submit() hits the global cap it waits for a hand-out to finish.
+        # Running that handler inline in pump() blocked the only code path
+        # that drains results and frees hand-outs, deadlocking the pool.
+        self._callback_q: collections.deque = collections.deque()
+        self._callback_cv = threading.Condition()
+        self._callback_stop = threading.Event()
+        self._callback_thread: Optional[threading.Thread] = None
         # The pool is shared by every engine + the GUI: guard mutations
         # (spawn/remove/register) so concurrent polls can't race a resize.
         # RLock: start() -> _top_up() -> add_worker() nests the guard.
@@ -514,6 +523,13 @@ class WorkerPool:
         # Shutdown intent: no re-queueing (the process is going away and
         # the jobs die with it — re-queueing would just delay the exit).
         self._clear_scheduler()
+        with self._callback_cv:
+            self._callback_stop.set()
+            self._callback_q.clear()
+            self._callback_cv.notify_all()
+        t = self._callback_thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=2.0)
         with self._lock:
             self._target = 0
             for wid in list(self._procs.keys()):
@@ -772,12 +788,47 @@ class WorkerPool:
                 with self._lock:
                     h = self._handlers.get(str(msg.get("project_id") or ""))
                 if h and h.get("result"):
-                    try:
-                        h["result"](msg)
-                    except Exception:
-                        pass
+                    self._enqueue_callback(h["result"], msg)
         except Exception:
             pass
+
+    def _enqueue_callback(self, handler: Callable[[Dict[str, Any]], None],
+                          msg: Dict[str, Any]) -> None:
+        """Queue a result handler on the dedicated callback worker.
+
+        pump() must never execute arbitrary engine callbacks inline: an
+        engine can re-submit a candidate from its result handler, and a
+        submit at the global cap blocks until a hand-out is released.
+        Keeping pump free guarantees that release always happens.
+        """
+        with self._callback_cv:
+            self._callback_q.append((handler, msg))
+            t = self._callback_thread
+            if t is None or not t.is_alive():
+                self._callback_stop.clear()
+                t = threading.Thread(
+                    target=self._callback_loop,
+                    name="kaisen-worker-callbacks",
+                    daemon=True,
+                )
+                self._callback_thread = t
+                t.start()
+            self._callback_cv.notify()
+
+    def _callback_loop(self) -> None:
+        while True:
+            with self._callback_cv:
+                while not self._callback_q and not self._callback_stop.is_set():
+                    self._callback_cv.wait(0.2)
+                if not self._callback_q:
+                    if self._callback_stop.is_set():
+                        return
+                    continue
+                handler, msg = self._callback_q.popleft()
+            try:
+                handler(msg)
+            except Exception:
+                pass
 
     def _apply_progress(self, msg: Dict[str, Any]) -> None:
         wid = msg.get("worker_id")

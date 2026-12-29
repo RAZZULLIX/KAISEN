@@ -7,6 +7,7 @@ The regression the user cares about: N projects must NOT spawn N×workers —
 the pool is process-wide, jobs queue in submission order, and results
 route back to the owning engine by project_id."""
 import json
+import threading
 import time
 
 import pytest
@@ -141,6 +142,33 @@ def test_jobs_carry_project_context(tmp_path, tmp_cfg):
     assert job["project_id"] == "proj-x"
     assert job["registry_root"] == str(registry.root)
     assert "generation" in job and job["generation"] == 1
+
+
+def test_pump_does_not_block_on_result_callback():
+    """A result handler may re-submit work (candidate fallback).  That
+    submit can wait at the global cap for a hand-out to finish — so the
+    pump thread must never execute the handler inline or the pool deadlocks:
+    workers go idle, but results can never be drained to release the cap."""
+    pool = get_worker_pool()
+    started = []
+    finished = []
+    gate = threading.Event()
+
+    def handler(msg):
+        started.append(msg.get("job_id"))
+        gate.wait(2.0)
+        finished.append(msg.get("job_id"))
+
+    pool.register("cb-proj", result_handler=handler)
+    pool.results_q.put({"job_id": "cb-1", "worker_id": 1,
+                        "project_id": "cb-proj", "ok": True,
+                        "result": {"ok": True, "metrics": {}}})
+    t0 = time.time()
+    pool.pump()
+    assert time.time() - t0 < 0.5, "pump blocked on a result callback"
+    assert _pump_until(pool, lambda: started == ["cb-1"], 3)
+    gate.set()
+    assert _pump_until(pool, lambda: finished == ["cb-1"], 3)
 
 
 def test_worker_state_records_project_attribution(tmp_path):

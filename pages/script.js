@@ -12,6 +12,7 @@ const NOTE_COLORS = ['#FF595E', '#FFCA3A', '#8AC926', '#1982C4', '#6A4C93', '#F1
 let activeTab = null;
 let activeProjectId = null;
 let activeSpec = null;
+let projectConfigError = '';
 let notesData = [];
 let showArchivedNotes = false;
 let iterationsData = [];
@@ -2222,6 +2223,7 @@ function toggleRowMenu(event, btn) {
     b.addEventListener('click', () => { closeRowMenu(); fn(); });
     menu.appendChild(b);
   };
+  item('Manage sets…', () => openProjectSetsModal(pid));
   item('Export (.kaisen.zip)', () => exportProject(pid));
   if (btn.dataset.inSet) item('Remove from this set', () => removeSetMember(pid));
   item('Delete project', () => openDeleteProjectModal(pid, name), true);
@@ -2569,6 +2571,48 @@ async function importBundleFile(input) {
     toast(msg);
     await Promise.all([loadSets(), loadProjects()]);
   } catch (e) { systemAlert('Import failed: ' + e.message); }
+}
+
+// ---- per-project set membership (works from any workspace) -----------------
+let projectSetsPid = null;
+function openProjectSetsModal(pid) {
+  const p = projectsData.find(x => x.id === pid);
+  if (!p) return;
+  projectSetsPid = pid;
+  document.getElementById('ps-name').textContent = p.name || pid;
+  const host = document.getElementById('ps-list');
+  host.innerHTML = '';
+  if (!setsData.length) {
+    host.innerHTML = '<div class="muted">No sets exist yet — create one with “+ New set” first.</div>';
+  } else {
+    setsData.forEach(s => {
+      const label = document.createElement('label');
+      label.className = 'member-pick';
+      const checked = (p.tags || []).includes(s.id);
+      label.innerHTML = `<input type="checkbox" value="${escapeHtml(s.id)}" ${checked ? 'checked' : ''}>
+        <span class="mp-name">${escapeHtml(s.name)}</span>
+        <span class="mp-id">${escapeHtml(s.id)}</span>`;
+      host.appendChild(label);
+    });
+  }
+  document.getElementById('project-sets-modal').style.display = 'flex';
+}
+async function saveProjectSets() {
+  if (!projectSetsPid) return;
+  const ids = [...document.querySelectorAll('#ps-list input[type=checkbox]:checked')].map(x => x.value);
+  try {
+    const r = await api(`/api/projects/${encodeURIComponent(projectSetsPid)}/sets`, {
+      method: 'PUT', body: JSON.stringify({ set_ids: ids }),
+    });
+    closeModal('project-sets-modal');
+    const bits = [];
+    if (r.added && r.added.length) bits.push(`added to ${r.added.length} set(s)`);
+    if (r.removed && r.removed.length) bits.push(`removed from ${r.removed.length}`);
+    if (r.started && r.started.length) bits.push(`started ${r.started.length}`);
+    if (r.stopped && r.stopped.length) bits.push(`stopped ${r.stopped.length}`);
+    toast('Set membership updated' + (bits.length ? ` — ${bits.join(', ')}` : '') + '.');
+    await Promise.all([loadSets(), loadProjects()]);
+  } catch (e) { systemAlert('Set update failed: ' + e.message); }
 }
 
 // ---- add-existing-project modal --------------------------------------------
@@ -3564,14 +3608,20 @@ async function applyConfig() {
 }
 async function saveProjectConfig() {
   if (!activeSpec) return systemAlert('No active project — activate one first.');
-  collectProjectConfig();
+  if (!collectProjectConfig()) {
+    return systemAlert(projectConfigError || 'Project spec is invalid.');
+  }
   try {
     const r = await api(`/api/projects/${activeSpec.id}/spec`, {
       method: 'PUT',
       body: JSON.stringify({ spec: activeSpec }),
     });
-    if (r.ok) systemAlert('Project spec saved.');
-    else systemAlert('Spec save failed: ' + (r.error || 'unknown error'));
+    if (r.ok) {
+      if (r.spec) activeSpec = r.spec;
+      renderProjectConfig();
+      loadProjects();
+      systemAlert('Project spec saved.');
+    } else systemAlert('Spec save failed: ' + (r.error || 'unknown error'));
   } catch (e) { systemAlert('Spec save failed: ' + e.message); }
 }
 
@@ -3614,6 +3664,7 @@ function renderProjectConfig() {
                  'the shared pool right now');
   renderPipeCanvas(s);
   renderMetricsEditor(s);
+  renderGoalEditor(s);
   markSettingsClean();   // project form loaded — baseline for the guard
 }
 
@@ -3825,7 +3876,7 @@ function pipeToggle(i) {
 let pipeSuggestProjectId = null;
 async function smokeTestPipeline() {
   if (!activeSpec) return systemAlert('No active project.');
-  collectProjectConfig();
+  if (!collectProjectConfig()) return systemAlert(projectConfigError || 'Project spec is invalid.');
   try {
     await api(`/api/projects/${activeSpec.id}/spec`, { method: 'PUT', body: JSON.stringify({ spec: activeSpec }) });
   } catch (e) { systemAlert('Save failed: ' + e.message); return; }
@@ -3851,7 +3902,7 @@ async function smokeTestPipeline() {
 function closeSmokeModal() { document.getElementById('smoke-modal').style.display = 'none'; }
 async function aiSuggestPipeline() {
   if (!activeSpec) return systemAlert('No active project.');
-  collectProjectConfig();
+  if (!collectProjectConfig()) return systemAlert(projectConfigError || 'Project spec is invalid.');
   try {
     await api(`/api/projects/${activeSpec.id}/spec`, { method: 'PUT', body: JSON.stringify({ spec: activeSpec }) });
   } catch (e) { systemAlert('Save failed: ' + e.message); return; }
@@ -4063,8 +4114,45 @@ function removeMetric(key) {
   delete activeSpec.metrics[key];
   renderMetricsEditor(activeSpec);
 }
+function syncGoalFields() {
+  const metric = (document.getElementById('pj-goal-metric') || {}).value || '';
+  const off = !metric;
+  ['pj-goal-op', 'pj-goal-value', 'pj-goal-stop', 'pj-goal-ping', 'pj-goal-telegram'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = off;
+  });
+}
+function renderGoalEditor(s) {
+  const sel = document.getElementById('pj-goal-metric');
+  if (!sel) return;
+  sel.innerHTML = '';
+  const addOpt = (val, label) => {
+    const o = document.createElement('option');
+    o.value = val; o.textContent = label;
+    sel.appendChild(o);
+  };
+  addOpt('', 'No success goal');
+  Object.keys(s.metrics || {}).forEach(k => addOpt(k, k));
+  ['fitness', 'generation'].forEach(k => addOpt(k, k));
+  const when = s.goal && s.goal.when;
+  const cur = (when && when.metric) ? String(when.metric) : '';
+  if (cur && ![...sel.options].some(o => o.value === cur)) addOpt(cur, cur);
+  sel.value = cur;
+  const op = document.getElementById('pj-goal-op');
+  if (op) op.value = (when && when.op) ? when.op : '<=';
+  const val = document.getElementById('pj-goal-value');
+  if (val) val.value = (when && when.value != null) ? when.value : '';
+  const then = (s.goal && Array.isArray(s.goal.then) && s.goal.then.length)
+    ? s.goal.then : ['stop', 'ping'];
+  ['stop', 'ping', 'telegram'].forEach(a => {
+    const el = document.getElementById('pj-goal-' + a);
+    if (el) el.checked = then.includes(a);
+  });
+  syncGoalFields();
+}
 function collectProjectConfig() {
   const s = activeSpec;
+  projectConfigError = '';
   s.name = document.getElementById('pj-name').value;
   s.description = document.getElementById('pj-desc').value;
   s.language = document.getElementById('pj-lang').value;
@@ -4115,6 +4203,36 @@ function collectProjectConfig() {
   });
   s.metrics = metrics;
   s.telemetry = { enabled: true, progress_token: 'KAISEN_PROGRESS', live_fields: liveFields };
+  // Success goal: optional condition on the champion.  Keep optional
+  // telegram message/attach when telegram stays enabled.
+  const gmEl = document.getElementById('pj-goal-metric');
+  if (gmEl) {
+    const metric = gmEl.value || '';
+    if (!metric) {
+      s.goal = { when: null, then: [] };
+    } else {
+      const op = (document.getElementById('pj-goal-op') || {}).value || '<=';
+      const raw = ((document.getElementById('pj-goal-value') || {}).value || '').trim();
+      const value = Number(raw);
+      if (raw === '' || !Number.isFinite(value)) {
+        projectConfigError = 'Success goal target value must be a number.';
+        return false;
+      }
+      let actions = ['stop', 'ping', 'telegram'].filter(a => {
+        const el = document.getElementById('pj-goal-' + a);
+        return el && el.checked;
+      });
+      if (!actions.length) actions = ['ping'];
+      const prev = s.goal || {};
+      const g = { when: { metric, op, value }, then: actions };
+      if (actions.includes('telegram')) {
+        if (prev.message) g.message = prev.message;
+        if (prev.attach) g.attach = prev.attach;
+      }
+      s.goal = g;
+    }
+  }
+  return true;
 }
 
 // ------------------------------------------------------------------ //

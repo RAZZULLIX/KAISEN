@@ -417,6 +417,24 @@
             <div><button class="btn btn-sm" onclick="addMetricRow()">+ Metric</button></div>
           </section>
           <section class="panel">
+            <div class="panel-header"><div class="panel-title">Success goal</div><div class="panel-subtitle">Optional condition on the champion — when met, the selected actions fire. Choose “No success goal” to remove it. Editing the goal re-arms a met goal.</div></div>
+            <div class="form-row"><label>Goal metric</label><select id="pj-goal-metric" onchange="syncGoalFields()"><option value="">No success goal</option></select></div>
+            <div class="form-row"><label>Comparison</label><select id="pj-goal-op">
+              <option value="&lt;=">&lt;=</option>
+              <option value="&lt;">&lt;</option>
+              <option value="&gt;=">&gt;=</option>
+              <option value="&gt;">&gt;</option>
+              <option value="==">==</option>
+              <option value="!=">!=</option>
+            </select></div>
+            <div class="form-row"><label>Target value</label><input id="pj-goal-value" type="number" step="any" placeholder="e.g. 110000000"></div>
+            <div class="form-row"><label>When met</label><div id="pj-goal-actions" style="display:flex;gap:14px;flex-wrap:wrap;">
+              <label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="pj-goal-stop" checked> stop</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="pj-goal-ping" checked> ping</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="pj-goal-telegram"> telegram</label>
+            </div></div>
+          </section>
+          <section class="panel">
             <div class="panel-header"><div class="panel-title">Selection, Safety & Prompts</div></div>
             <div class="form-row"><label>Hysteresis</label><input id="pj-hysteresis" type="number" step="0.0001"></div>
             <div class="form-row"><label>Guardrails enabled</label><input id="pj-guardrails" type="checkbox"></div>
@@ -586,6 +604,19 @@
       <div class="modal-actions">
         <button class="btn" onclick="closeModal('new-set-modal')">Cancel</button>
         <button class="btn btn-primary" onclick="createSet()">Create &amp; enter</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- per-project set membership (works from any workspace) -->
+  <div id="project-sets-modal" class="modal-overlay" role="dialog" aria-modal="true" style="display: none;">
+    <div class="modal-content">
+      <h3>Sets — <span id="ps-name"></span></h3>
+      <p class="modal-desc">Check every set this project should belong to. Saving applies immediately; leaving the active running workspace stops its engine, joining a running workspace starts it.</p>
+      <div id="ps-list"></div>
+      <div class="modal-actions">
+        <button class="btn" onclick="closeModal('project-sets-modal')">Cancel</button>
+        <button class="btn btn-primary" onclick="saveProjectSets()">Save membership</button>
       </div>
     </div>
   </div>

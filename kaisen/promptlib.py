@@ -48,12 +48,17 @@ def expand_goal(raw_goal: str) -> str:
         return "Improve the program: correctness first, then any metric the harness scores."
     g = g.rstrip(".!?") + "."
     low = g.lower()
-    if any(w in low for w in ("fast", "faster", "speed", "quicker", "accelerat")):
-        g += " Optimize for SPEED: the score harness reports the time/speed metric; make it as low/fast as possible while keeping identical outputs."
-    if any(w in low for w in ("ram", "memory", "smaller", "compress", "size", "lighter")):
-        g += " Optimize for MEMORY/SIZE: the score harness reports the size/memory metric; minimize it while keeping identical outputs."
-    if not any(w in low for w in ("speed", "ram", "memory", "size", "compress", "faster", "smaller")):
-        g += " Prefer strictly better results on every metric the harness scores; never trade correctness."
+    # If the goal already states explicit target constraints, don't append
+    # generic "optimize for SPEED/MEMORY" lines that can contradict it.
+    explicit_target = (("target " in low or "goal " in low)
+                       and any(op in low for op in ("<=", ">=")))
+    if not explicit_target:
+        if any(w in low for w in ("fast", "faster", "speed", "quicker", "accelerat")):
+            g += " Optimize for SPEED: the score harness reports the time/speed metric; make it as low/fast as possible while keeping identical outputs."
+        if any(w in low for w in ("ram", "memory", "smaller", "compress", "size", "lighter")):
+            g += " Optimize for MEMORY/SIZE: the score harness reports the size/memory metric; minimize it while keeping identical outputs."
+        if not any(w in low for w in ("speed", "ram", "memory", "size", "compress", "faster", "smaller")):
+            g += " Prefer strictly better results on every metric the harness scores; never trade correctness."
     return g
 
 

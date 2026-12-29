@@ -734,7 +734,7 @@ class ProjectEngine:
                     with self._lock:
                         self._candidate_queue[gen] = candidates[1:]
                     extracted = skills_mod.ensure_headers(extracted, self._code_lang)
-                    bad = skills_mod.find_dangerous(extracted, self._code_lang)
+                    bad = skills_mod.find_dangerous(extracted, self._code_lang, allow=self._danger_allowlist())
                     if bad:
                         self.state.append_history({"generation": gen, "outcome": "rejected_dangerous", "gen_time": llm_time, "detail": bad})
                         self.state.save()
@@ -818,7 +818,7 @@ class ProjectEngine:
         if not nxt.strip():
             return self._try_next_candidate(gen, job)
         nxt = skills_mod.ensure_headers(nxt, self._code_lang)
-        bad = skills_mod.find_dangerous(nxt, self._code_lang)
+        bad = skills_mod.find_dangerous(nxt, self._code_lang, allow=self._danger_allowlist())
         if bad:
             self._log(f"gen {gen}: candidate fallback REJECTED by guardrails: {bad}")
             return self._try_next_candidate(gen, job)
@@ -873,7 +873,7 @@ class ProjectEngine:
         gen = self.state.next_generation()
         gen_dir = self._make_gen_dir(gen)
         code = skills_mod.ensure_headers(code, lang)
-        bad = skills_mod.find_dangerous(code, lang)
+        bad = skills_mod.find_dangerous(code, lang, allow=self._danger_allowlist())
         if bad:
             raise ValueError(f"rejected dangerous code: {bad}")
         candidate = gen_dir / f"candidate{ext_from_lang(lang)}"
@@ -924,6 +924,13 @@ class ProjectEngine:
             return Path(self._champion_path()).read_text(encoding="utf-8")
         except Exception:
             return ""
+
+    def _danger_allowlist(self) -> List[str]:
+        """Project-approved dangerous patterns already present in the
+        fixed production baseline (e.g. temp-file unlink/system calls)."""
+        guard = (self.project.spec.get("guardrails") or {})
+        allow = guard.get("allow_extra") or []
+        return [str(x) for x in allow]
 
     def _scope_check(self, code: str) -> Optional[str]:
         """Edit-scope guard: when the spec declares data.edit_scope (a list
@@ -1250,6 +1257,10 @@ class ProjectEngine:
 
         contract = str((spec.get("data") or {}).get("contract_text") or spec.get("description", ""))
         scope = (spec.get("data") or {}).get("edit_scope")
+        try:
+            code_char_limit = max(1000, int((spec.get("data") or {}).get("code_char_limit", 30000) or 30000))
+        except (TypeError, ValueError):
+            code_char_limit = 30000
 
         variables = {
             "goal": spec.get("prompts", {}).get("goal", spec.get("description", "Improve the program.")),
@@ -1258,7 +1269,7 @@ class ProjectEngine:
             "memory_section": memory_section,
             "champion_path": champion_path,
             "lang_fence": self._code_fence,
-            "current_code": code[-30000:],
+            "current_code": code[-code_char_limit:],
             "contract": contract,
             "scope_names": ", ".join(sorted(
                 {str(s) for s in scope} if isinstance(scope, list) else [str(scope)]
@@ -1269,7 +1280,7 @@ class ProjectEngine:
             "BEST_SIZE": str(best_metrics.get("compressed_size", "N/A")) if best_metrics else "N/A",
             "BEST_RATIO": self._best_ratio(spec, best_metrics),
             "HISTORY_BLOB": self.memory.build_history_blob(),
-            "CURRENT_CODE": code[-30000:],
+            "CURRENT_CODE": code[-code_char_limit:],
             "STAGNATION": str(self.state.stagnation),
         }
         # Sloppy goals become measurable directives; tier-aware output
@@ -1653,12 +1664,13 @@ class ProjectEngine:
             if not fixed or fixed.strip() == source.strip():
                 self._log(f"gen {gen}: LLM repair produced no change — dropping")
                 return
-            bad = skills_mod.find_dangerous(fixed, self._code_lang)
+            bad = skills_mod.find_dangerous(fixed, self._code_lang, allow=self._danger_allowlist())
             if bad:
                 self._log(f"gen {gen}: LLM repair REJECTED by guardrails: {bad}")
                 return
-            if len(fixed) > 30000:
-                self._log(f"gen {gen}: LLM repair REJECTED: {len(fixed)} chars (> 30000 cap)")
+            repair_limit = max(30000, int((self.project.spec.get("data") or {}).get("code_char_limit", 30000) or 30000))
+            if len(fixed) > repair_limit:
+                self._log(f"gen {gen}: LLM repair REJECTED: {len(fixed)} chars (> {repair_limit} cap)")
                 return
             cand.write_text(fixed, encoding="utf-8")
             self._repair_server[gen] = rsid

@@ -360,6 +360,71 @@ def test_members_remove_strips_tag(api, registry):
     assert _disk_spec(registry, "strip-proj")["tags"] == [sb]
 
 
+def test_project_goal_put_updates_and_rearms(api, registry):
+    """Goal editing is possible on the fly via PUT /goal: updating the
+    condition re-arms a met goal, and clearing it removes the success goal."""
+    _, base = api
+    p = registry.create("goal-edit", {**_spec("goal-edit"), "goal": GOAL_MS})
+    st = ProjectState(p)
+    st.set_goal_met(goal_signature(p.spec["goal"]),
+                    {"generation": 3}, "ms <= 10 (seen 9)")
+    st.save()
+
+    r = requests.put(base + "/api/projects/goal-edit/goal", json={
+        "when": {"metric": "ms", "op": "<=", "value": 5},
+        "then": ["ping"],
+    }, timeout=5)
+    d = r.json()
+    assert r.status_code == 200 and d["ok"]
+    assert d["spec"]["goal"]["when"]["value"] == 5
+    assert d["goal"]["when"]["value"] == 5 and d["goal"]["then"] == ["ping"]
+    assert d["goal"]["met"] is False          # edited goal is re-armed
+    assert _disk_spec(registry, "goal-edit")["goal"]["when"]["value"] == 5
+
+    r = requests.put(base + "/api/projects/goal-edit/goal",
+                     json={"when": None, "then": []}, timeout=5)
+    d = r.json()
+    assert r.status_code == 200 and d["ok"]
+    assert d["goal"] == {}
+    assert _rows_by_id(base)["goal-edit"]["goal"] == {}
+
+    # invalid goal is rejected without changing the stored one
+    r = requests.put(base + "/api/projects/goal-edit/goal",
+                     json={"when": {"metric": "not_a_metric", "op": "<=", "value": 1}},
+                     timeout=5)
+    assert r.status_code == 400 and r.json()["ok"] is False
+
+
+def test_project_sets_put_membership_on_the_fly(api, registry):
+    """Per-project membership endpoint: add/remove sets atomically
+    without leaving the workspace or restarting the server."""
+    srv, base = api
+    sa = _create_set(base, "On Fly A")["id"]
+    sb = _create_set(base, "On Fly B")["id"]
+    registry.create("fly-proj", _spec("fly-proj"))
+
+    r = requests.put(base + "/api/projects/fly-proj/sets",
+                     json={"set_ids": [sa]}, timeout=5)
+    d = r.json()
+    assert r.status_code == 200 and d["ok"]
+    assert d["tags"] == [sa] and d["added"] == [sa]
+    assert _disk_spec(registry, "fly-proj")["tags"] == [sa]
+
+    r = requests.put(base + "/api/projects/fly-proj/sets",
+                     json={"set_ids": [sa, sb]}, timeout=5)
+    d = r.json()
+    assert d["ok"] and d["tags"] == [sa, sb] and d["added"] == [sb]
+
+    r = requests.put(base + "/api/projects/fly-proj/sets",
+                     json={"set_ids": []}, timeout=5)
+    d = r.json()
+    assert d["ok"] and d["tags"] == [] and sorted(d["removed"]) == sorted([sa, sb])
+
+    r = requests.put(base + "/api/projects/fly-proj/sets",
+                     json={"set_ids": ["no-such-set"]}, timeout=5)
+    assert r.status_code == 400 and r.json()["ok"] is False
+
+
 def test_spec_save_preserves_tags(api, registry):
     """The GUI editor PUTs a whole spec that knows nothing about tags;
     saving it must never silently evict the project from its sets."""
