@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import signal
 import subprocess
@@ -67,6 +68,27 @@ def file_sha256(path: str | Path, chunk_size: int = 1 << 20) -> str:
 
 def text_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def fmt_num(v: Any) -> str:
+    """Human-readable number for logs, notifications and KAI text only.
+
+    Integer-valued measurements stay integers; non-integers keep at most 3
+    fractional digits with trailing zeros trimmed.  The numeric value stored
+    in state/results/API is never rounded or changed.
+    """
+    if v is None or v == "":
+        return "--"
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if not math.isfinite(x):
+        return "--"
+    if abs(x - round(x)) < 1e-9:
+        return str(int(round(x)))
+    s = f"{x:.3f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
 
 
 def format_bytes(n: Optional[float]) -> str:

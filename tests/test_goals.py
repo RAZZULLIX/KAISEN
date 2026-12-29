@@ -281,7 +281,7 @@ def test_telegram_action_renders_the_message_variables(tmp_path, tmp_cfg, monkey
     text = sent[0]
     assert f"DONE {project.name} ({project.id}) at gen 4 " in text
     assert "goal proved_open >= 2 seen 3" in text
-    assert "fitness 3.00000" in text and "metrics proved_open=3" in text
+    assert "fitness 3 " in text and "metrics proved_open=3" in text
     assert "detail proved_open >= 2 (seen 3)" in text
     assert "{" not in text and "}" not in text          # nothing left unrendered
 

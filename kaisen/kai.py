@@ -54,7 +54,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from .util import load_json, save_json
+from .util import fmt_num, load_json, save_json
 from . import goals as goals_mod
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -534,8 +534,8 @@ class KaiSession:
             pass
         best = st.get("best") or {}
         if best:
-            lines.append(f"BEST fitness={best.get('fitness')} metrics: " +
-                         " ".join(f"{k}={v}" for k, v in (best.get('metrics') or {}).items()))
+            lines.append(f"BEST fitness={fmt_num(best.get('fitness'))} metrics: " +
+                         " ".join(f"{k}={fmt_num(v)}" for k, v in (best.get('metrics') or {}).items()))
         if self._run_goal:
             goal = self._run_goal
             prog = self._run_progress(goal, self._engine_entry(goal["pid"]))
@@ -553,7 +553,7 @@ class KaiSession:
         if engines:
             for e in engines:
                 mark = "*" if e.get("project_id") == self.project else " "
-                lines.append(f"  {mark}{e.get('project_id')} {e.get('engine_state')} gen={e.get('generation')} paused={e.get('paused')} best={e.get('best_fitness')}")
+                lines.append(f"  {mark}{e.get('project_id')} {e.get('engine_state')} gen={e.get('generation')} paused={e.get('paused')} best={fmt_num(e.get('best_fitness'))}")
         else:
             lines.append("  (none)")
         return "\n".join(lines)
@@ -809,10 +809,10 @@ class KaiSession:
         target = goal["gen_target"]
         head = (f"OK {'reached ' + str(target) + ' generations' if done and target else 'budget elapsed' if done else 'progress'} "
                 f"— {completed} generation(s) scored "
-                f"(best fitness {goal['start_best']} -> {best.get('fitness')})")
+                f"(best fitness {fmt_num(goal['start_best'])} -> {fmt_num(best.get('fitness'))})")
         lines = [head]
         if best.get("metrics"):
-            lines.append("BEST METRICS " + " ".join(f"{k}={v}" for k, v in best["metrics"].items()))
+            lines.append("BEST METRICS " + " ".join(f"{k}={fmt_num(v)}" for k, v in best["metrics"].items()))
         iterations = self.client.call("GET", f"/api/iterations?project_id={goal.get('pid')}", read_timeout=10.0)
         hist = iterations if isinstance(iterations, list) else iterations.get("iterations", [])
         if hist:
@@ -861,7 +861,7 @@ class KaiSession:
         st = self._engine_entry(goal["pid"])
         state = "paused externally" if st.get("paused") else "still running"
         return (f"OK {state} — " + self._run_progress(goal, st)
-                + f", best fitness {(st.get('best') or {}).get('fitness')} — WAIT again or STOP")
+                + f", best fitness {fmt_num((st.get('best') or {}).get('fitness'))} — WAIT again or STOP")
 
     def _wait_all(self, arg: str) -> str:
         """Block until EVERY pool member in the RUN ALL batch finishes (or
@@ -1321,7 +1321,7 @@ class KaiSession:
         if not res.get("ok"):
             raise KaiError(res.get("error", "best unavailable"))
         head = (f"OK {res['project_id']} gen={res.get('generation')} lang={res.get('language')} "
-                f"metrics: {' '.join(f'{k}={v}' for k, v in (res.get('metrics') or {}).items()) or '-'}\n"
+                f"metrics: {' '.join(f'{k}={fmt_num(v)}' for k, v in (res.get('metrics') or {}).items()) or '-'}\n"
                 f"PATH {res.get('source_path')}")
         return head + "\n" + (res.get("code") or "")
 
@@ -1361,7 +1361,7 @@ class KaiSession:
         if not res.get("ok"):
             raise KaiError(res.get("error", f"gen {gen} unavailable"))
         lines = [f"OK {pid} gen {gen} ({res.get('language')}): "
-                 f"{res.get('outcome') or '-'} fitness={res.get('fitness')}"]
+                 f"{res.get('outcome') or '-'} fitness={fmt_num(res.get('fitness'))}"]
         if res.get("detail"):
             lines.append(f"  detail: {res.get('detail')}")
         if field in (None, "prompt"):
@@ -1418,7 +1418,7 @@ class KaiSession:
             raise KaiError(res.get("error", "score failed"))
         metrics = res.get("metrics") or {}
         timings = res.get("timings") or {}
-        parts = " ".join(f"{k}={v}" for k, v in metrics.items())
+        parts = " ".join(f"{k}={fmt_num(v)}" for k, v in metrics.items())
         tstr = f" ({', '.join(f'{k}={v:.1f}s' for k, v in timings.items())})" if timings else ""
         return f"OK {pid} scored {path}: {parts}{tstr} — audit: {res.get('gen_dir')}"
 
@@ -1429,7 +1429,7 @@ class KaiSession:
             reason = (res.get("reason") or res.get("error") or "unknown")[:400]
             tail = (res.get("stderr_tail") or "")[:500]
             return f"ERR smoke {res.get('stage', '?')}: {reason}\nSTDERR {tail}".rstrip()
-        return f"OK smoke passed metrics: {' '.join(f'{k}={v}' for k, v in (res.get('metrics') or {}).items())}"
+        return f"OK smoke passed metrics: {' '.join(f'{k}={fmt_num(v)}' for k, v in (res.get('metrics') or {}).items())}"
 
     def cmd_candidate(self, arg: str, lines: List[str]) -> str:
         lang = arg.strip() or None

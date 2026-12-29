@@ -170,6 +170,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Scores and metrics are rendered cleanly without changing their values.**
+  The dashboard formatter no longer switches large scores to scientific
+  notation or prints four/five fractional digits; integer-valued numbers
+  render as integers, non-integers keep at most 3 decimals with trailing
+  zeros trimmed, and all score display paths (fitness KPI, project best,
+  fleet, iteration table, metric cards, score chart) use it. Engine logs,
+  notifications and KAI text use the same display rule; stored fitness,
+  metrics, API values and scoring still retain full precision. The score
+  histogram now fits its vertical range to the actual score window instead
+  of zero/4x-best, so small improvements are visible instead of flat bars.
+
 - **Shared worker pool could deadlock when a result handler re-submitted
   work.** `WorkerPool.pump()` ran project result callbacks inline. A
   callback could fall back to another candidate and call `submit()`, which

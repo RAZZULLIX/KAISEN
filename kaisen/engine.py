@@ -37,7 +37,7 @@ from .scores import evaluate_score_type, metric_goodness
 from .languages import ext_from_lang, fence_from_lang
 from .state import ProjectState
 from .telegram import pin_message, send_file, send_message
-from .util import file_sha256, load_json, save_json
+from .util import file_sha256, fmt_num, load_json, save_json
 
 # Engine states: the system's ACTUAL state (shown in the status pill).
 STATE_STOPPED = "stopped"    # hard stop: nothing runs until play
@@ -1488,7 +1488,7 @@ class ProjectEngine:
             "generation": gen,
             "outcome": "baseline_reeval" if reeval and improved else ("ok" if improved else "valid"),
             "detail": (("BASELINE RE-EVALUATED " if reeval else "")
-                       + f"fitness={fitness:.5f} " + " ".join(f"{k}={v}" for k, v in metrics.items())),
+                       + f"fitness={fmt_num(fitness)} " + " ".join(f"{k}={fmt_num(v)}" for k, v in metrics.items())),
             "fitness": fitness,
             "metrics": metrics,
             "gen_time": gen_time,
@@ -1547,11 +1547,11 @@ class ProjectEngine:
                 self._generate_lesson(gen, code or "", metrics, result)
             self._maybe_deepwork()
             what = "baseline re-evaluated — " if reeval else "baseline — " if baseline else ""
-            self._log(f"gen {gen}: {what}NEW BEST fitness={fitness:.5f}")
+            self._log(f"gen {gen}: {what}NEW BEST fitness={fmt_num(fitness)}")
         else:
             self.state.save()
             self.results.append({**{"generation": gen, "outcome": "valid", "fitness": fitness, "gen_time": gen_time}, **metrics})
-            self._log(f"gen {gen}: valid fitness={fitness:.5f} (best {best_f:.5f})")
+            self._log(f"gen {gen}: valid fitness={fmt_num(fitness)} (best {fmt_num(best_f)})")
 
         # Only now is the champion known: a goal is a property of the
         # project's BEST result, so a lucky non-champion candidate must not
@@ -1702,10 +1702,10 @@ class ProjectEngine:
             # from every project, so "NEW BEST (gen 262)" alone said nothing
             # about WHICH run improved.
             lines = [f"🏆 NEW BEST — {self.project.name or self.project.id} (gen {gen}): "
-                     f"fitness={fitness:.5f}"]
+                     f"fitness={fmt_num(fitness)}"]
             for key, ms in schema.items():
                 if key in metrics:
-                    lines.append(f"  {key} = {metrics[key]:.4f} {ms.get('unit', '')}")
+                    lines.append(f"  {key} = {fmt_num(metrics[key])} {ms.get('unit', '')}")
             send_message("\n".join(lines))
         # GitHub upload (project-level)
         gh = (self.project.spec.get("github") or {})
@@ -1721,8 +1721,8 @@ class ProjectEngine:
     def _readme_text(self, gen: int, fitness: float, metrics: Dict[str, float]) -> str:
         spec = self.project.spec
         tpl = (spec.get("github") or {}).get("readme_template") or "# Best result\n\n- **Generation:** {gen}\n- **Fitness:** {fitness}\n{metrics}"
-        rows = "\n".join(f"- **{k}:** {v}" for k, v in metrics.items())
-        return tpl.replace("{gen}", str(gen)).replace("{fitness}", f"{fitness:.5f}").replace("{metrics}", rows)
+        rows = "\n".join(f"- **{k}:** {fmt_num(v)}" for k, v in metrics.items())
+        return tpl.replace("{gen}", str(gen)).replace("{fitness}", fmt_num(fitness)).replace("{metrics}", rows)
 
     # -- goals -------------------------------------------------------------
     def goal_status(self) -> Dict[str, Any]:
@@ -1800,8 +1800,8 @@ class ProjectEngine:
             "date": time.strftime("%Y-%m-%d", time.localtime(ts)),
             "time": time.strftime("%H:%M", time.localtime(ts)),
             "datetime": time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)),
-            "fitness": f"{float(fit):.5f}" if fit is not None else "",
-            "metrics": " ".join(f"{k}={num(v)}" for k, v in metrics.items()),
+            "fitness": fmt_num(fit) if fit is not None else "",
+            "metrics": " ".join(f"{k}={fmt_num(v)}" for k, v in metrics.items()),
             "detail": goals_mod.describe(met),
             "actions": ", ".join(actions),
         }
@@ -1859,7 +1859,7 @@ class ProjectEngine:
                  f"  {goals_mod.describe(met)}"]
         best = self.state.best or {}
         if best.get("fitness") is not None:
-            lines.append(f"  champion fitness {best['fitness']:.5f}")
+            lines.append(f"  champion fitness {fmt_num(best['fitness'])}")
         if goals_mod.STOP in actions:
             lines.append("  project stopped")
         try:

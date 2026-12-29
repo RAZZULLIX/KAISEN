@@ -55,11 +55,17 @@ function scoreOf(typeSpec, metrics) {
     return used ? total : null;
   } catch (e) { return null; }
 }
+// Presentation only: scores and metrics keep full precision in state/API,
+// scoring, sorting and goals.  Integer-valued numbers render as integers;
+// non-integers render with at most 3 fractional digits (trailing zeros
+// trimmed).  Never scientific notation.
 function fmtScore(v) {
-  if (v === null || v === undefined || isNaN(v)) return '--';
-  const a = Math.abs(v);
-  if (a !== 0 && (a >= 1000 || a < 0.001)) return v.toExponential(4);
-  return v.toFixed(4);
+  if (v === null || v === undefined || v === '') return '--';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '--';
+  if (Math.abs(n - Math.round(n)) < 1e-9) return String(Math.round(n));
+  const s = n.toFixed(3).replace(/\.?0+$/, '');
+  return (s === '-0' || s === '') ? '0' : s;
 }
 function fmtWhen(ts) {
   const d = new Date(ts * 1000);
@@ -481,8 +487,7 @@ function fmtMetricValue(key, val, schema) {
     if (unit === 'bytes') return formatBytes(num);
     if (unit === 'b') return formatBytes(num);
     if (num >= 10000) return num.toLocaleString();
-    if (Number.isInteger(num)) return String(num);
-    return num.toFixed(2);
+    return fmtScore(num);
   }
   return String(val);
 }
@@ -1426,30 +1431,37 @@ function drawScoreChart(scored) {
   }
   const pad = 12;
   const x0 = pad, x1 = W - pad, y0 = pad, y1 = H - 34;
-  const ys = pts.map(p => p.y);
-  const target = chartTargetValue();
-  const tset = target !== null ? [target] : [];
-  // The axis follows the BEST, not the worst: the view covers up to 4x the
-  // best score.  Bars beyond that run out of view instead of flattening
-  // every normal generation into noise — the scale stays honest.
-  const bestIdx = pts.reduce((bi, p, i, arr) => (activeScoreDirection === 'lower' ? p.y < arr[bi].y : p.y > arr[bi].y) ? i : bi, 0);
-  const bestY = pts[bestIdx].y;
-  let ymin, ymax;
-  const lowerDir = activeScoreDirection === 'lower';
-  const beaten = target === null || (lowerDir ? bestY <= target : bestY >= target);
-  if (bestY > 0) {
-    if (lowerDir) { ymin = 0; ymax = bestY * 4; }
-    else { ymin = bestY / 4; ymax = bestY; }
-    // Goal not beaten yet: the target line is the top of the view, so the
-    // bars show the real distance to it.
-    if (!beaten && target > ymax) ymax = target;
-  } else {
-    ymin = Math.min(0, ...ys, ...tset);
-    ymax = Math.max(...ys, ...tset);
+  const ys = pts.map(p => p.y).filter(Number.isFinite);
+  if (!ys.length) {
+    ctx.fillStyle = '#555';
+    ctx.font = '16px monospace';
+    ctx.fillText('no valid scored generations yet', 12, H / 2);
+    return;
   }
-  if (ymax <= ymin) ymax = ymin + 1e-9;
-  const span = ymax - ymin;
-  const sy = (y) => y1 - ((y - ymin) / span) * (y1 - y0);
+  const target = chartTargetValue();
+  const targetFinite = (target !== null && Number.isFinite(Number(target))) ? Number(target) : null;
+  const bestIdx = pts.reduce((bi, p, i, arr) => (activeScoreDirection === 'lower' ? p.y < arr[bi].y : p.y > arr[bi].y) ? i : bi, 0);
+  // Fit the axis to the actual score window, not to zero or 4x the best:
+  // near-equal absolute scores differ only in the last digits, which made
+  // every histogram bar look flat.  Full precision is used for placement;
+  // only the labels are formatted.
+  const rawMin = Math.min(...ys);
+  const rawMax = Math.max(...ys);
+  const rawSpan = rawMax - rawMin;
+  const magnitude = Math.max(Math.abs(rawMin), Math.abs(rawMax), 1e-9);
+  let span = rawSpan > 0 ? rawSpan : Math.max(magnitude * 0.002, 1e-9);
+  let includeTarget = false;
+  if (targetFinite !== null) {
+    const dist = targetFinite < rawMin ? rawMin - targetFinite : targetFinite - rawMax;
+    includeTarget = dist <= span * 4;
+  }
+  let lo = rawMin, hi = rawMax;
+  if (includeTarget) { lo = Math.min(lo, targetFinite); hi = Math.max(hi, targetFinite); span = hi - lo; }
+  const padding = Math.max(span * 0.15, magnitude * 1e-6, 1e-9);
+  const ymin = lo - padding;
+  const ymax = hi + padding;
+  const spanY = ymax - ymin;
+  const sy = (y) => y1 - ((y - ymin) / spanY) * (y1 - y0);
   ctx.strokeStyle = 'rgba(255,255,255,0.06)';
   ctx.lineWidth = 1;
   for (let g = 0; g <= 4; g++) {
@@ -1458,42 +1470,25 @@ function drawScoreChart(scored) {
   }
   const n = pts.length;
   const bw = (x1 - x0) / n;
-  const zeroY = sy(0);
   ctx.save();
   ctx.beginPath(); ctx.rect(x0, y0, x1 - x0, y1 - y0); ctx.clip();
   pts.forEach((p, i) => {
     const w = bw * 0.72;
     const bx = x0 + i * bw + (bw - w) / 2;
     const by = sy(p.y);
-    const top = Math.min(by, zeroY);
-    const hgt = Math.max(Math.abs(zeroY - by), 2);
+    const top = Math.max(y0, Math.min(y1, by));
+    const hgt = Math.max(y1 - top, 2);
     const best = i === bestIdx;
-    const overflows = by < y0; // bar continues beyond the top of the view
-    let fill;
-    if (overflows) {
-      // fade at the view's top edge reads as "this bar continues off-screen"
-      const grad = ctx.createLinearGradient(0, y0, 0, y0 + (y1 - y0) * 0.22);
-      grad.addColorStop(0, 'rgba(0,232,124,0)');
-      grad.addColorStop(1, best ? '#00ff8c' : '#00e87c');
-      fill = grad;
-    } else {
-      fill = best ? '#00ff8c' : '#00e87c';
-    }
     ctx.save();
     if (best) { ctx.shadowColor = 'rgba(0,232,124,0.6)'; ctx.shadowBlur = 12; }
-    ctx.fillStyle = fill;
+    ctx.fillStyle = best ? '#00ff8c' : '#00e87c';
     ctx.beginPath();
     ctx.roundRect(bx, top, w, hgt, [3, 3, 0, 0]);
     ctx.fill();
     ctx.restore();
   });
-  if (zeroY >= y0 && zeroY <= y1) {
-    ctx.strokeStyle = 'rgba(0,232,124,0.35)';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(x0, zeroY); ctx.lineTo(x1, zeroY); ctx.stroke();
-  }
-  if (target !== null) {
-    const ty = sy(target);
+  if (includeTarget && targetFinite !== null) {
+    const ty = sy(targetFinite);
     ctx.save();
     ctx.shadowColor = 'rgba(0,0,0,0.9)';
     ctx.shadowBlur = 4;
@@ -1503,7 +1498,7 @@ function drawScoreChart(scored) {
     ctx.beginPath(); ctx.moveTo(x0, ty); ctx.lineTo(x1, ty); ctx.stroke();
     ctx.fillStyle = '#e8c14a';
     ctx.font = 'bold 16px monospace';
-    const label = `target ${fmtScore(target)}`;
+    const label = `target ${fmtScore(targetFinite)}`;
     const ly = ty > y0 + 16 ? ty - 5 : ty + 16;
     // double pass thickens the dark halo so the label reads over bright bars
     ctx.fillText(label, x0 + 4, ly);
@@ -1513,7 +1508,7 @@ function drawScoreChart(scored) {
   ctx.restore();
   ctx.fillStyle = '#888';
   ctx.font = '16px monospace';
-  ctx.fillText(`score ${fmtScore(ymax)}`, x0 + 4, y0 + 16);
+  ctx.fillText(`score ${fmtScore(ymin)} – ${fmtScore(ymax)}`, x0 + 4, y0 + 16);
   // gen number under each bar; thin out only if labels would collide
   ctx.font = '16px monospace';
   ctx.textAlign = 'center';
@@ -1545,7 +1540,7 @@ function renderBestFromRows() {
     const chip = document.createElement('div');
     chip.className = 'kpi-pill metric-chip';
     const dir = spec.direction === 'lower' ? '▼' : '▲';
-    chip.innerHTML = `<div><div class="kpi-label">${escapeHtml(spec.label || key)} ${dir}</div><div class="kpi-value">${val !== undefined && val !== null && val !== '' ? Number(val).toFixed(4) : '--'} <span style="font-size:16px;color:var(--muted);">${escapeHtml(spec.unit || '')}</span></div></div><div class="kpi-delta">w=${spec.weight}</div>`;
+    chip.innerHTML = `<div><div class="kpi-label">${escapeHtml(spec.label || key)} ${dir}</div><div class="kpi-value">${val !== undefined && val !== null && val !== '' ? fmtScore(val) : '--'} <span style="font-size:16px;color:var(--muted);">${escapeHtml(spec.unit || '')}</span></div></div><div class="kpi-delta">w=${spec.weight}</div>`;
     card.appendChild(chip);
   }
 }
@@ -2096,12 +2091,12 @@ function bestCell(p) {
   const entries = Object.entries(metrics);
   if (!entries.length) {
     const f = eng && eng.best_fitness;
-    return f != null ? `<span class="best-val">${escapeHtml(String(f))}</span>` : '<span class="muted">—</span>';
+    return f != null ? `<span class="best-val">${escapeHtml(fmtScore(f))}</span>` : '<span class="muted">—</span>';
   }
   const schema = p.metrics || {};
   return entries.map(([k, v]) => {
     const unit = (schema[k] && schema[k].unit) || '';
-    const n = typeof v === 'number' ? (Number.isInteger(v) ? v : v.toFixed(2)) : escapeHtml(String(v));
+    const n = typeof v === 'number' ? fmtScore(v) : escapeHtml(String(v));
     return `<span class="best-val" title="${escapeHtml(k)}">${n}${unit ? ' ' + escapeHtml(unit) : ''}</span>`;
   }).join('<span class="best-sep"> · </span>');
 }
