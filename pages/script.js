@@ -812,7 +812,11 @@ async function updateStatusPill() {
         [p.running, 'RUNNING'], [p.pausing, 'DRAINING'], [p.paused, 'PAUSED'],
         [p.stopping, 'STOPPING'], [p.stopped, 'STOPPED'],
       ].filter(x => x[0] > 0).map(x => `${x[0]} ${x[1]}`);
-      const streams = activeSrvs.reduce((n, s) => n + (s.inflight || 0), 0);
+      // `acquired` counts every endpoint slot in use (generations plus
+      // auxiliary calls such as LLM repair/lesson). `inflight` only counts
+      // generation sessions, so summing it undercounts the pill when an
+      // auxiliary call holds a slot.
+      const streams = activeSrvs.reduce((n, s) => n + (s.acquired ?? s.inflight ?? 0), 0);
       if (noUsable) {
         text.textContent = activeSrvs.length === 0 ? 'NO LLM SELECTED' : 'NO WORKING LLM';
       } else if (streams > 0) {
@@ -992,7 +996,7 @@ function renderLlmRows(servers) {
       <span class="llm-dot ${stateCls}"></span>
       <span class="llm-name">${escapeHtml(s.display)}</span>
       <span class="llm-model">${escapeHtml(s.model || s.type || '')}</span>
-      <span class="llm-stats">${s.requests ?? 0} req · ${s.failures ?? 0} fail${s.avg_seconds ? ' · ' + Number(s.avg_seconds).toFixed(0) + 's' : ''} · ${s.inflight ?? 0} live · ${tpsLabel}</span>`;
+      <span class="llm-stats">${s.requests ?? 0} req · ${s.failures ?? 0} fail${s.avg_seconds ? ' · ' + Number(s.avg_seconds).toFixed(0) + 's' : ''} · ${s.acquired ?? s.inflight ?? 0} live · ${tpsLabel}</span>`;
     c.appendChild(el);
   });
 }
