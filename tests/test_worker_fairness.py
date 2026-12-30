@@ -15,13 +15,14 @@ projects, so "queued" and "in flight" are observable):
   - the ONLY queue is the job queue, and it is bounded by the TOTAL worker
     allowance (`workers.max_count`) — never per project.
 """
+import collections
 import os
 import time
 
 import pytest
 
 from kaisen.config import get_config
-from kaisen.workers import get_worker_pool
+from kaisen.workers import WorkerPool, get_worker_pool
 
 SLEEP = "0.8"
 
@@ -162,6 +163,55 @@ def test_reserve_workers_are_guaranteed_slots(tmp_path, registry, pool):
     _submit(pool, registry, tmp_path / "runs", "hold", 2)
     peak = _sample_peak_running(pool, 8.0)
     assert peak.get("hold", 0) == 2, peak     # reserved slots, no queueing
+
+
+def test_dispatch_puts_job_in_the_selected_workers_inbox():
+    """Scheduler accounting assumes the worker it selects runs the job.
+
+    A single shared jobs queue lets a different idle worker steal the job;
+    results then release the wrong worker's hand-out and eventually leave
+    idle workers stranded while jobs remain queued.
+    """
+    class _Alive:
+        def is_alive(self):
+            return True
+
+    class _Inbox:
+        def __init__(self):
+            self.jobs = []
+
+        def put(self, job):
+            self.jobs.append(job)
+
+    pool = WorkerPool()
+    pool._procs = {0: _Alive(), 1: _Alive()}
+    pool._workers_state = {
+        0: {"worker_id": 0, "status": "idle", "stage": "idle"},
+        1: {"worker_id": 1, "status": "idle", "stage": "idle"},
+    }
+    pool._job_qs = {0: _Inbox(), 1: _Inbox()}
+    job = {"job_id": "job-1", "project_id": "p", "generation": 1}
+    pool._q["p"] = collections.deque([job])
+    pool._order = ["p"]
+    with pool._sched:
+        pool._dispatch()
+    assert pool._handed == {0: "p"}
+    assert pool._job_qs[0].jobs == [job]
+    assert pool._job_qs[1].jobs == []
+
+
+def test_late_result_does_not_retire_a_reassigned_handout():
+    """A requeued job's late result must not release the worker's new job."""
+    pool = WorkerPool()
+    pool._handed = {0: "p-b"}
+    pool._handed_job = {0: "job-b"}
+    pool._running = {"p-b": 1}
+    pool._workers_state = {0: {"worker_id": 0, "status": "running"}}
+    pool.results_q.put({"worker_id": 0, "job_id": "job-a",
+                        "project_id": "p-a", "ok": True, "result": {}})
+    pool.pump()
+    assert pool._handed == {0: "p-b"}
+    assert pool._running == {"p-b": 1}
 
 
 def test_only_the_job_queue_is_bounded_and_it_is_global(tmp_path, registry, pool):

@@ -250,10 +250,14 @@ class WorkerPool:
 
     def __init__(self, registry_root: Optional[str] = None):
         self.registry_root = registry_root
-        self.jobs_q: "multiprocessing.Queue" = multiprocessing.Queue()
         self.results_q: "multiprocessing.Queue" = multiprocessing.Queue()
         self.progress_q: "multiprocessing.Queue" = multiprocessing.Queue()
         self._procs: Dict[int, "multiprocessing.Process"] = {}
+        # Each worker owns an inbox.  The scheduler hands a job to the
+        # exact worker it selected (its _handed/_running accounting assumes
+        # that worker will run it); a single shared FIFO lets a different
+        # idle worker steal the job and corrupts hand-out accounting.
+        self._job_qs: Dict[int, "multiprocessing.Queue"] = {}
         self._next_id = 0
         self._handlers: Dict[str, Dict[str, Callable[[Dict[str, Any]], None]]] = {}
         self._stop = multiprocessing.Event()
@@ -297,6 +301,11 @@ class WorkerPool:
         self._dispatcher: Optional[threading.Thread] = None
         self._pump_stop = threading.Event()
         self._pump_thread: Optional[threading.Thread] = None
+        # Every engine pump loop also drains the shared queues; without
+        # serialization two threads can apply one worker's progress/results
+        # out of order (e.g. an old idle beat after the next starting beat),
+        # corrupting handed/running accounting.
+        self._pump_lock = threading.Lock()
         # Result callbacks run on their own thread, NEVER on the pump thread.
         # A result handler may call submit() to retry another candidate; if
         # submit() hits the global cap it waits for a hand-out to finish.
@@ -454,15 +463,17 @@ class WorkerPool:
         wid = self._next_id
         self._next_id += 1
         retire_evt = multiprocessing.Event()
+        jobs_q = multiprocessing.Queue()
         p = multiprocessing.Process(
             target=_worker_main,
-            args=(wid, self.jobs_q, self.results_q, self.progress_q, retire_evt),
+            args=(wid, jobs_q, self.results_q, self.progress_q, retire_evt),
             daemon=True,
             name=f"kaisen-worker-{wid}",
         )
         p.start()
         self._procs[wid] = p
         self._retire_evts[wid] = retire_evt
+        self._job_qs[wid] = jobs_q
         self._workers_state[wid] = {
             "worker_id": wid, "pid": p.pid, "status": "starting", "stage": "idle",
             "generation": None, "job_id": None, "started_at": time.time(),
@@ -526,6 +537,7 @@ class WorkerPool:
                 self._procs.pop(worker_id, None)
                 self._workers_state.pop(worker_id, None)
                 self._retire_evts.pop(worker_id, None)
+                self._job_qs.pop(worker_id, None)
                 self._target = max(0, self._target - 1)
                 if self._pinned_target is not None:
                     self._pinned_target = self._target
@@ -560,6 +572,7 @@ class WorkerPool:
         with self._lock:
             self._workers_state.pop(worker_id, None)
             self._retire_evts.pop(worker_id, None)
+            self._job_qs.pop(worker_id, None)
         return True
 
     def kill_worker(self, worker_id: int) -> bool:
@@ -606,6 +619,7 @@ class WorkerPool:
                         self._handed.pop(wid, None)
                     self._workers_state.pop(wid, None)
                     self._retire_evts.pop(wid, None)
+                    self._job_qs.pop(wid, None)
             # Self-heal: crashed workers respawn up to the intended target so
             # the pool silently recovers instead of losing capacity forever.
             self._top_up()
@@ -674,7 +688,13 @@ class WorkerPool:
             # per-project `max_workers` ceiling is applied at DISPATCH time
             # (how many of this project's jobs may RUN at once) — so a
             # generation is never held back by its project's own cap.
-            while self._outstanding() >= self._cap():
+            #
+            # Baseline evaluation is synchronous inside ProjectEngine.start()
+            # (the dashboard constructor restores every engine before it can
+            # bind).  It must never wait behind a full restored-pending queue,
+            # or startup deadlocks until some unrelated job drains.  At most
+            # one baseline job per engine can bypass the cap.
+            while not job.get("baseline") and self._outstanding() >= self._cap():
                 self._sched.wait(0.2)
             self._q.setdefault(project, collections.deque()).append(job)
             if project not in self._order:
@@ -777,7 +797,7 @@ class WorkerPool:
                 st["job_id"] = str(job.get("job_id") or "")
             self._running[proj] = self._running.get(proj, 0) + 1
             self._served[proj] = self._served.get(proj, 0) + 1
-            self.jobs_q.put(job)
+            self._job_qs[wid].put(job)
 
     def _ensure_dispatcher(self) -> None:
         """Lazy dispatcher thread: wakes on submit/result/idle beats and
@@ -791,8 +811,8 @@ class WorkerPool:
 
     def _dispatch_loop(self) -> None:
         """Top the free workers up from the waiting jobs.  The dispatcher
-        only READS worker state and pushes to `jobs_q`: it NEVER spawns
-        workers (that stays on the main-thread paths — start / add_worker /
+        only READS worker state and pushes to each selected worker's queue:
+        it NEVER spawns workers (that stays on the main-thread paths — start / add_worker /
         the periodic worker_count() from the API), because forking a
         process from a background thread can leave the child holding a
         lock the parent's other threads own, and the worker then never
@@ -826,6 +846,15 @@ class WorkerPool:
     # -- queue draining ----------------------------------------------------
 
     def pump(self) -> None:
+        """Drain queues without concurrent pumps reordering one worker's beats."""
+        if not self._pump_lock.acquire(blocking=False):
+            return
+        try:
+            self._pump_locked()
+        finally:
+            self._pump_lock.release()
+
+    def _pump_locked(self) -> None:
         """Drain progress/result queues and recover stale hand-outs.
 
         Each message is isolated: one bad callback/message must never abort
@@ -867,8 +896,13 @@ class WorkerPool:
                 wid = msg.get("worker_id")
                 if wid is not None:
                     with self._sched:
-                        self._finish_handout(wid)
-                        self._sched.notify_all()
+                        # A stale/duplicate result must never retire the
+                        # hand-out of the next job this worker already owns.
+                        if wid in self._handed and (
+                                not job_id
+                                or self._handed_job.get(wid) == job_id):
+                            self._finish_handout(wid)
+                            self._sched.notify_all()
                 with self._lock:
                     h = self._handlers.get(str(msg.get("project_id") or ""))
                 if h and h.get("result"):
@@ -949,50 +983,50 @@ class WorkerPool:
 
     def _apply_progress(self, msg: Dict[str, Any]) -> None:
         wid = msg.get("worker_id")
-        if wid not in self._workers_state:
-            return
-        st = self._workers_state[wid]
-        extra = msg.get("extra") or {}
-        stage = msg.get("stage") or "idle"
-        # A late `idle` beat from the PREVIOUS job can arrive after dispatch
-        # already handed this worker its next job.  It has no job_id; do not
-        # mark the new hand-out idle (that would trip stale recovery and
-        # duplicate work).
-        if stage == "idle" and not extra and wid in self._handed \
-                and st.get("status") == "starting":
-            return
-        st["stage"] = stage
-        st["status"] = "idle" if stage == "idle" else "running"
-        if stage == "idle":
-            # The worker can take the next job: let the scheduler push one.
-            with self._sched:
+        with self._sched:
+            if wid not in self._workers_state:
+                return
+            st = self._workers_state[wid]
+            extra = msg.get("extra") or {}
+            stage = msg.get("stage") or "idle"
+            # A late `idle` beat from the PREVIOUS job can arrive after dispatch
+            # already handed this worker its next job.  It has no job_id; do not
+            # mark the new hand-out idle (that would trip stale recovery and
+            # duplicate work).
+            if stage == "idle" and not extra and wid in self._handed \
+                    and st.get("status") == "starting":
+                return
+            st["stage"] = stage
+            st["status"] = "idle" if stage == "idle" else "running"
+            if msg.get("project_id"):
+                st["project_id"] = msg["project_id"]
+            if msg.get("project_name"):
+                st["project_name"] = msg["project_name"]
+            if stage == "idle" and not extra:
+                # A plain idle beat (no job context): the worker is truly free.
+                st["project_id"] = None
+                st["project_name"] = None
+                st["job_id"] = None
+            if extra.get("generation") is not None:
+                st["generation"] = extra["generation"]
+            if extra.get("job_id") is not None:
+                st["job_id"] = extra["job_id"]
+            if extra.get("gen_dir"):
+                st["temp_dir"] = extra["gen_dir"]
+            if extra.get("live") is not None:
+                st["live"] = extra["live"]
+            if extra.get("elapsed") is not None:
+                st["elapsed"] = extra["elapsed"]
+            if extra.get("rss") is not None:
+                st["rss"] = extra["rss"]
+            if extra.get("pid"):
+                st["child_pid"] = extra["pid"]
+            elif stage == "idle":
+                st["child_pid"] = None
+            st["extra"] = extra
+            if stage == "idle":
+                # The worker can take the next job: let the scheduler push one.
                 self._sched.notify_all()
-        if msg.get("project_id"):
-            st["project_id"] = msg["project_id"]
-        if msg.get("project_name"):
-            st["project_name"] = msg["project_name"]
-        if stage == "idle" and not extra:
-            # A plain idle beat (no job context): the worker is truly free.
-            st["project_id"] = None
-            st["project_name"] = None
-            st["job_id"] = None
-        if extra.get("generation") is not None:
-            st["generation"] = extra["generation"]
-        if extra.get("job_id") is not None:
-            st["job_id"] = extra["job_id"]
-        if extra.get("gen_dir"):
-            st["temp_dir"] = extra["gen_dir"]
-        if extra.get("live") is not None:
-            st["live"] = extra["live"]
-        if extra.get("elapsed") is not None:
-            st["elapsed"] = extra["elapsed"]
-        if extra.get("rss") is not None:
-            st["rss"] = extra["rss"]
-        if extra.get("pid"):
-            st["child_pid"] = extra["pid"]
-        elif stage == "idle":
-            st["child_pid"] = None
-        st["extra"] = extra
 
     def set_worker_result(self, worker_id: int, result: Dict[str, Any]) -> None:
         """Record a worker's final pipeline result (for the dashboard cards)."""
