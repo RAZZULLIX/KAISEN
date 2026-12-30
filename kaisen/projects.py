@@ -404,7 +404,10 @@ class ProjectRegistry:
     def __init__(self, root: Path | None = None):
         self.root = Path(root) if root else PROJECTS_DIR
         self._projects: Dict[str, Project] = {}
-        self.shared_pool = SharedGenerationPool()
+        # Persist shared hashtag generations + completed-backfill marks so
+        # restarting KAISEN does not rescan/republish/rejoin the same
+        # historical candidates for every hashtag group.
+        self.shared_pool = SharedGenerationPool(path=self.root / ".shared_pool.json")
         self.scan()
 
     def scan(self) -> None:

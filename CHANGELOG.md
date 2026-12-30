@@ -103,8 +103,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lowering it never cancels running generations; no new generation starts
   while total active > target; after draining, fair level-fill resumes with
   `min(configured slots, target)` and the target persists in
-  `engine_pool.json`. API comments, KAI docs, manual, README, dashboard
-  wording, and regression tests updated.
+ `engine_pool.json`. API comments, KAI docs, manual, README, dashboard
+ wording, and regression tests updated.
+- **Hashtag sharing is persisted and does not rejoin old generations every
+  start.** The shared candidate pool, generation numbering and completed
+  backfill marks are stored in `projects/.shared_pool.json` and reloaded on
+  startup. Unchanged hashtag groups skip backfill/JOINING entirely; only a
+  first join or a hashtag/code-identity change rescans history. Seen-hash
+  writes are serialized across local dedupe and shared intake, inherited
+  shared failures reserve their hashes immediately, and `shared_from`
+  history hashes are reserved on backfill so an already-inherited failure
+  cannot be joined again after a restart.
 
 ### Changed
 

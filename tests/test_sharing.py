@@ -179,6 +179,66 @@ def test_backfill_shares_constraint_violated_and_failures_dedupes(tmp_cfg, regis
     assert pool.generation_for(a.code_identity, sh_comment) == gen_before
 
 
+def test_shared_pool_persists_entries_and_backfill_marks(tmp_path):
+    path = tmp_path / ".shared_pool.json"
+    pool = SharedGenerationPool(path=path)
+    src = _P("a", ["fast-main"], "id-1")
+    assert pool.publish(src, 7, "print('x')\n", {"x": 1}, "build_fail")
+    pool.mark_backfilled(src)
+    assert pool.backfill_matches(src)
+
+    loaded = SharedGenerationPool(path=path)
+    assert loaded.backfill_matches(src)
+    assert len(loaded.snapshot()) == 1
+    got = loaded.take(_P("b", ["fast-main"], "id-1"))
+    assert got and got["code"] == "print('x')\n"
+    assert got["source_generation"] == 7
+    assert loaded.generation_for("id-1", got["sha"]) == 7
+    loaded.remove_project("a")
+    assert not loaded.backfill_matches(src)
+    assert SharedGenerationPool(path=path).snapshot() == []
+
+
+def test_restart_skips_backfill_and_does_not_rejoin_seen_failure(tmp_cfg, registry):
+    a = _sharing_project(registry, "a")
+    b = _sharing_project(registry, "b")
+    eng_a = ProjectEngine(a, orchestrator=ModelOrchestrator(tmp_cfg), registry=registry, worker_count=0)
+    eng_b = ProjectEngine(b, orchestrator=ModelOrchestrator(tmp_cfg), registry=registry, worker_count=0)
+    d = a.runs_dir / "gen_000001"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "candidate.py").write_text("print('broken')\n", encoding="utf-8")
+    eng_a.state.append_history({"generation": 1, "outcome": "build_fail", "detail": "historical"})
+    eng_a.state.save()
+    assert eng_a.backfill_shared_candidates() == 1
+    assert eng_a.backfill_shared_candidates() == 0  # persisted mark: no rejoin
+
+    # A fresh registry (server restart) loads the pool + mark and skips again.
+    restarted = ProjectRegistry(registry.root)
+    a2 = restarted.get("a")
+    eng_a2 = ProjectEngine(a2, orchestrator=ModelOrchestrator(tmp_cfg), registry=restarted, worker_count=0)
+    eng_a2._state = STATE_RUNNING
+    assert eng_a2.backfill_shared_candidates() == 0
+    assert eng_a2.engine_state == STATE_RUNNING  # never entered JOINING
+
+    reg_b = ProjectRegistry(registry.root)
+    b2 = reg_b.get("b")
+    eng_b2 = ProjectEngine(b2, orchestrator=ModelOrchestrator(tmp_cfg), registry=reg_b, worker_count=0)
+    snap = reg_b.shared_pool.snapshot()
+    assert len(snap) == 1
+    failure_sha = snap[0]["sha"]
+    # A shared failure is inherited (not returned as code) and never re-run.
+    assert eng_b2._take_shared_candidate() is None
+    assert any(h.get("shared_from") for h in eng_b2.state.history)
+    # Simulate an older/lost seen_hashes: history provenance still reserves
+    # the shared failure hash during backfill, so it is never re-inherited.
+    (b.path / "seen_hashes.json").unlink(missing_ok=True)
+    eng_b2.backfill_shared_candidates(remove_existing=True)
+    seen = set(json.loads((b.path / "seen_hashes.json").read_text()))
+    assert failure_sha in seen
+    assert eng_b2._take_shared_candidate() is None
+    assert sum(1 for h in eng_b2.state.history if h.get("shared_from")) == 1
+
+
 def test_backfill_shows_joining_only_during_dedupe(tmp_cfg, registry):
     a = _sharing_project(registry, "a")
     eng = ProjectEngine(a, orchestrator=ModelOrchestrator(tmp_cfg),

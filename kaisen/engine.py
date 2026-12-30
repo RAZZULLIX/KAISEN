@@ -362,7 +362,10 @@ class ProjectEngine:
         # Optional candidate sharing: registry owns one pool shared by all
         # projects.  Projects without hashtags never touch it.
         self.shared_pool = getattr(self.registry, "shared_pool", None)
-        self._shared_lock = threading.Lock()
+        # Reentrant: seen-hash + shared-pool mutations nest (take -> save,
+        # backfill -> mark, inherit -> seen) and must serialize against local
+        # _dedup_check writes so concurrent producers never lose hashes.
+        self._shared_lock = threading.RLock()
         self._backfill_lock = threading.Lock()
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -761,6 +764,23 @@ class ProjectEngine:
 
     def _inherit_shared_failure(self, entry: Dict[str, Any], gen: int) -> None:
         """Record a shared build/verify/score failure without re-running it."""
+        # Reserve its hash immediately too: inherited failures have no
+        # candidate directory, so only seen_hashes.json keeps restart
+        # backfill from re-joining and re-recording the same failure.
+        hashes = set()
+        sha = str(entry.get("sha") or "")
+        if sha:
+            hashes.add(sha)
+        code = entry.get("code")
+        if isinstance(code, str) and code.strip():
+            hashes.add(skills_mod.semantic_hash(code, self._code_lang))
+        if hashes:
+            with self._shared_lock:
+                seen_file = self.project.path / "seen_hashes.json"
+                seen = set(load_json(seen_file, []) or [])
+                if not hashes <= seen:
+                    seen |= hashes
+                    save_json(seen_file, sorted(seen))
         provenance = {
             "project": entry.get("source_project", ""),
             "generation": entry.get("source_generation"),
@@ -1013,11 +1033,27 @@ class ProjectEngine:
     def backfill_shared_candidates(self, remove_existing: bool = False) -> int:
         """JOINING phase: publish historical candidates, semantic-dedupe
         them into the hashtag pool and reserve every own run hash as
-        already tested.  This is the only place the engine shows JOINING;
-        the state lasts just for this dedupe pass (not a timer/long wait)
-        and producers stand aside until it completes."""
+        already tested.
+
+        The pool + completed backfill marks are persisted. For an unchanged
+        (project, hashtags, code identity) this is a no-op on subsequent
+        starts - no JOINING state, no rescan, and no republishing/rejoining
+        of generations already in the group. Hashtag/identity changes force
+        a fresh backfill (remove_existing=True)."""
         pool = getattr(self, "shared_pool", None)
-        if pool is None or not self.project.hashtags or not self.project.code_identity:
+        if pool is None:
+            return 0
+        tags = getattr(self.project, "hashtags", None) or []
+        identity = getattr(self.project, "code_identity", None)
+        if remove_existing and (not tags or not identity):
+            # Hashtags were removed on the fly: drop this project's published
+            # entries and its backfill mark instead of leaving stale pool
+            # code visible to siblings.
+            pool.remove_project(self.project.id)
+            return 0
+        if not tags or not identity:
+            return 0
+        if not remove_existing and pool.backfill_matches(self.project):
             return 0
         # One dedupe pass at a time per engine. A second trigger while the
         # first is still running is a no-op (JOINING is a transient phase,
@@ -1030,7 +1066,9 @@ class ProjectEngine:
             if joining:
                 self._set_state(STATE_JOINING)
             try:
-                return self._backfill_shared_candidates_impl(remove_existing)
+                count = self._backfill_shared_candidates_impl(remove_existing)
+                pool.mark_backfilled(self.project)
+                return count
             finally:
                 if joining and self._state == STATE_JOINING:
                     self._set_state(STATE_RUNNING)
@@ -1044,11 +1082,21 @@ class ProjectEngine:
         if remove_existing:
             pool.remove_project(self.project.id)
         seen_file = self.project.path / "seen_hashes.json"
-        seen = set(load_json(seen_file, []) or [])
+        # Hashes to reserve: every candidate dir (valid or not) plus every
+        # shared-copy provenance in history (including inherited failures,
+        # which have no run directory). Merge with the live seen file under
+        # the shared lock at the end so concurrent producers cannot lose
+        # updates.
+        seen_add = set()
         # Outcome/metrics map: results.csv has all generations even when the
         # history ring has rolled; state.history carries richer details.
         hist_by_gen: Dict[int, Dict[str, Any]] = {}
         for entry in self.state.history:
+            shared_from = entry.get("shared_from")
+            if isinstance(shared_from, dict):
+                sha = str(shared_from.get("sha") or "")
+                if sha:
+                    seen_add.add(sha)
             try:
                 hist_by_gen[int(entry.get("generation") or 0)] = entry
             except (TypeError, ValueError):
@@ -1061,6 +1109,7 @@ class ProjectEngine:
                 pass
         valid_outcomes = set(_SHARED_PUBLISH_OUTCOMES)
         published = 0
+        published_hashes = set()
         runs_dir = self.project.runs_dir
         if runs_dir.exists():
             for gen_dir in sorted(runs_dir.glob("gen_*")):
@@ -1078,7 +1127,7 @@ class ProjectEngine:
                 if not code.strip():
                     continue
                 h = skills_mod.semantic_hash(code, self._code_lang)
-                seen.add(h)
+                seen_add.add(h)
                 hist = hist_by_gen.get(gen) or {}
                 row = results_by_gen.get(gen) or {}
                 outcome = str(hist.get("outcome") or row.get("outcome") or "")
@@ -1087,14 +1136,22 @@ class ProjectEngine:
                 if hist.get("shared_from"):
                     # Already a shared copy handled by its source project.
                     continue
+                if h in published_hashes:
+                    continue
+                published_hashes.add(h)
                 metrics = hist.get("metrics") or {}
                 if not metrics:
                     schema = (self.project.spec.get("metrics") or {})
                     metrics = {k: row[k] for k in schema if k in row and row[k] != ""}
+                # Batch persistence: mark_backfilled() saves the pool once.
                 pool.publish(self.project, gen, code,
-                             metrics=metrics, outcome=outcome, sha=h)
+                             metrics=metrics, outcome=outcome, sha=h,
+                             persist=False)
                 published += 1
-        save_json(seen_file, sorted(seen))
+        with self._shared_lock:
+            seen = set(load_json(seen_file, []) or [])
+            seen |= seen_add
+            save_json(seen_file, sorted(seen))
         if published:
             self._log(f"shared backfill: published {published} historical candidate(s)")
         return published
@@ -1638,14 +1695,21 @@ class ProjectEngine:
         # hashing, silently discarding distinct candidates as duplicates.
         h = skills_mod.semantic_hash(code, self._code_lang)
         seen_file = self.project.path / "seen_hashes.json"
-        seen = set(load_json(seen_file, []) or [])
-        if h in seen:
+        # Same lock as _take_shared_candidate/_backfill: parallel producers
+        # and shared imports must never overwrite each other's seen hash.
+        with self._shared_lock:
+            seen = set(load_json(seen_file, []) or [])
+            if h in seen:
+                duplicate = True
+            else:
+                seen.add(h)
+                save_json(seen_file, sorted(seen))
+                duplicate = False
+        if duplicate:
             self.state.append_history({"generation": gen, "outcome": "duplicate_skip", "gen_time": gen_time, "detail": h[:16]})
             self.state.save()
             self._emit_state()
             return True
-        seen.add(h)
-        save_json(seen_file, sorted(seen))
         return False
 
     # ======================================================================

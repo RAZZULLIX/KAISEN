@@ -14,16 +14,23 @@ hashtags the pool is never consulted, so normal projects are unaffected.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import threading
 import time
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 
 class SharedGenerationPool:
-    def __init__(self, max_entries: int = 512):
+    def __init__(self, max_entries: int = 512, path: Any = None):
         self._lock = threading.Lock()
         self._entries: List[Dict[str, Any]] = []
         self._max_entries = max(8, int(max_entries))
+        self._path: Optional[Path] = Path(path) if path is not None else None
+        # project_id -> {"identity": ..., "hashtags": [...], "at": ...}
+        # Persisted so restart does not rescan/republish an unchanged group.
+        self._backfill_marks: Dict[str, Dict[str, Any]] = {}
         # One shared generation sequence per code identity: projects that
         # share code draw generation numbers from the same counter, so a
         # shared candidate keeps the same gen number in every project.
@@ -33,6 +40,108 @@ class SharedGenerationPool:
         # normalized by Kaisen's semantic_hash) is one generation even when
         # several projects generate it; it is never added twice.
         self._hash_generations: Dict[str, Dict[str, int]] = {}
+        if self._path is not None:
+            self._load()
+
+    def _load(self) -> None:
+        """Load persisted entries + backfill marks (best-effort)."""
+        if self._path is None:
+            return
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return
+        if isinstance(raw, list):
+            entries, marks = raw, {}
+        elif isinstance(raw, dict):
+            entries = raw.get("entries") or []
+            marks = raw.get("backfill_marks") or raw.get("backfill") or {}
+        else:
+            return
+        loaded: List[Dict[str, Any]] = []
+        if isinstance(entries, list):
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                code = item.get("code")
+                sha = str(item.get("sha") or "")
+                identity = str(item.get("code_identity") or "")
+                if not isinstance(code, str) or not code.strip() or not sha or not identity:
+                    continue
+                try:
+                    gen = int(item.get("source_generation") or 0)
+                except (TypeError, ValueError):
+                    gen = 0
+                entry = {
+                    "sha": sha,
+                    "code_identity": identity,
+                    "hashtags": sorted(set(item.get("hashtags") or [])),
+                    "code": code,
+                    "source_project": str(item.get("source_project") or ""),
+                    "source_generation": gen,
+                    "source_metrics": dict(item.get("source_metrics") or {}),
+                    "source_outcome": str(item.get("source_outcome") or ""),
+                    "created_at": float(item.get("created_at") or time.time()),
+                }
+                loaded.append(entry)
+                if gen > self._generation_counters.get(identity, 0):
+                    self._generation_counters[identity] = gen
+                self._hash_generations.setdefault(identity, {})[sha] = gen
+        self._entries = loaded[-self._max_entries:]
+        if isinstance(marks, dict):
+            self._backfill_marks = {
+                str(k): dict(v) for k, v in marks.items()
+                if isinstance(v, dict) and v.get("identity")
+            }
+
+    def _save(self) -> None:
+        """Atomically persist entries + backfill marks. Caller holds _lock."""
+        if self._path is None:
+            return
+        data = {
+            "version": 1,
+            "entries": self._entries,
+            "backfill_marks": self._backfill_marks,
+        }
+        tmp = self._path.with_name(self._path.name + ".tmp")
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, separators=(",", ":"))
+            os.replace(tmp, self._path)
+        except OSError:
+            pass
+
+    def backfill_matches(self, project: Any) -> bool:
+        """True when this project's hashtags + code identity were already
+        backfilled into the persisted pool."""
+        tags = sorted(set(getattr(project, "hashtags", None) or []))
+        identity = str(getattr(project, "code_identity", None) or "")
+        pid = str(getattr(project, "id", "") or "")
+        if not tags or not identity or not pid:
+            return False
+        with self._lock:
+            mark = self._backfill_marks.get(pid)
+            return bool(
+                mark
+                and mark.get("identity") == identity
+                and list(mark.get("hashtags") or []) == tags
+            )
+
+    def mark_backfilled(self, project: Any) -> None:
+        """Record that this project's historical runs are in the pool."""
+        tags = sorted(set(getattr(project, "hashtags", None) or []))
+        identity = str(getattr(project, "code_identity", None) or "")
+        pid = str(getattr(project, "id", "") or "")
+        if not tags or not identity or not pid:
+            return
+        with self._lock:
+            self._backfill_marks[pid] = {
+                "identity": identity,
+                "hashtags": tags,
+                "at": time.time(),
+            }
+            self._save()
 
     def allocate_generation(self, code_identity: str, floor: int = 0) -> int:
         """Return the next group-wide generation number for this code."""
@@ -78,7 +187,8 @@ class SharedGenerationPool:
     def publish(self, project: Any, gen: int, code: str,
                 metrics: Optional[Dict[str, Any]] = None,
                 outcome: Optional[str] = None,
-                sha: Optional[str] = None) -> bool:
+                sha: Optional[str] = None,
+                persist: bool = True) -> bool:
         """Add/refresh a candidate for this project's hashtags + code identity.
         Returns True when it was recorded (or already known)."""
         tags = sorted(set(getattr(project, "hashtags", None) or []))
@@ -127,12 +237,16 @@ class SharedGenerationPool:
                         existing["source_metrics"] = entry["source_metrics"]
                         existing["source_project"] = entry["source_project"]
                         existing["created_at"] = entry["created_at"]
+                    if persist:
+                        self._save()
                     return True
             self._entries.append(entry)
             self._hash_generations.setdefault(identity, {})[sha] = \
                 entry["source_generation"]
             if len(self._entries) > self._max_entries:
                 self._entries = self._entries[-self._max_entries:]
+            if persist:
+                self._save()
         return True
 
     def take(self, project: Any,
@@ -171,6 +285,8 @@ class SharedGenerationPool:
                     continue
                 kept.append(e)
             self._entries = kept
+            self._backfill_marks.pop(pid, None)
+            self._save()
 
     def snapshot(self) -> List[Dict[str, Any]]:
         """Sanitized metadata only (no code) for status/API display."""
@@ -189,3 +305,6 @@ class SharedGenerationPool:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._hash_generations.clear()
+            self._backfill_marks.clear()
+            self._save()
