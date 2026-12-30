@@ -374,6 +374,10 @@ class DashboardServer:
         sel = data.get("selected")
         if sel and sel in self.engines:
             self._selected_project_id = sel
+        # Pool mode may have persisted no selection; do not come back
+        # empty when engines are running — select a real pool engine.
+        if self._selected_project_id is None and self.engines:
+            self._selected_project_id = next(iter(self.engines))
         # The worker pool is process-wide, so it comes back at the size it
         # was LEFT at — one number, not the first project's spec value.
         want_workers = data.get("workers")
@@ -636,7 +640,8 @@ class DashboardServer:
     # projects
     # ------------------------------------------------------------------ #
     async def _api_projects_list(self, request):
-        active_id = self.engine.project.id if self.engine else None
+        eng = self._active_engine()
+        active_id = eng.project.id if eng else None
         temp = [{**p, "temp": True} for p in self._temp_registry.list()]
         rows = self.registry.list() + temp
         # Goal status per project, straight from its own state: a met goal
@@ -2099,10 +2104,21 @@ class DashboardServer:
     # ------------------------------------------------------------------ #
     # engine controls
     # ------------------------------------------------------------------ #
+    def _active_engine(self) -> Optional[ProjectEngine]:
+        """Selected engine, or the pool fallback when selection was lost
+        (pool mode). Heals a missing selection so pool APIs never look empty."""
+        eng = self.engine
+        if eng is None:
+            eng = self._fallback_engine()
+            if eng is not None:
+                self._selected_project_id = eng.project.id
+        return eng
+
     def _require_engine(self):
-        if self.engine is None:
+        eng = self._active_engine()
+        if eng is None:
             raise web.HTTPBadRequest(text="no engine running")
-        return self.engine
+        return eng
 
     async def _api_engine_start(self, request):
         data = await request.json() if request.can_read_body else {}
@@ -2354,11 +2370,15 @@ class DashboardServer:
         return _json({"ok": True, "state": eng.engine_state, "project_id": eng.project.id})
 
     async def _api_active(self, request):
-        if self.engine is None:
-            # No engine: report cleanly (200) instead of 400 spam — the
-            # dashboard's loadActive() shows the welcome picker on no_engine.
+        eng = self._active_engine()
+        if eng is None:
+            # No engine in the pool: report cleanly (200) instead of 400
+            # spam — the dashboard's loadActive() shows the welcome picker
+            # on no_engine. With running pool engines but no remembered
+            # selection (e.g. an active set started through a pool API),
+            # fall back to a real engine so the dashboard still renders the
+            # fleet and the selected project instead of a false welcome.
             return _json({"no_engine": True})
-        eng = self._require_engine()
         snap = eng.snapshot()
         snap["engines"] = self._engines_summary()
         # The pill's mixed-state truth: counts of engine states across the

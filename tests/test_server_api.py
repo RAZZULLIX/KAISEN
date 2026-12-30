@@ -375,6 +375,23 @@ def test_active_reports_pool(api):
     assert set(pool_ids) == {"a-proj", "b-proj"}
 
 
+def test_active_falls_back_to_pool_when_selection_missing(api):
+    """A running set can exist with no remembered selected project; the
+    dashboard must still get a real active snapshot and the full fleet
+    instead of a false no_engine welcome."""
+    srv, base = api
+    _seed_engines(srv, ["a-proj", "b-proj"])
+    srv._selected_project_id = None
+    d = requests.get(base + "/api/active", timeout=5).json()
+    assert "no_engine" not in d
+    assert d["project_id"] in {"a-proj", "b-proj"}
+    assert {e["project_id"] for e in d["engines"]} == {"a-proj", "b-proj"}
+    assert d["pool"]["n"] == 2
+    assert srv._selected_project_id == d["project_id"]
+    rows = requests.get(base + "/api/projects", timeout=5).json()
+    assert rows["active_id"] == d["project_id"]
+
+
 
 def test_pool_counts_buckets_and_sums():
     C = DashboardServer._pool_counts
