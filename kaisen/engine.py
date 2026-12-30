@@ -1122,7 +1122,10 @@ class ProjectEngine:
                     continue
                 try:
                     code = cand.read_text(encoding="utf-8")
-                except OSError:
+                except (OSError, UnicodeDecodeError):
+                    # A corrupt/binary historical candidate must not abort
+                    # the whole backfill (which would leave the project
+                    # unmarked and make every later start re-enter JOINING).
                     continue
                 if not code.strip():
                     continue
@@ -1224,7 +1227,7 @@ class ProjectEngine:
             return
         try:
             code = Path(candidate).read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return
         pool.publish(self.project, gen, code,
                      metrics=result.get("metrics") or {},
