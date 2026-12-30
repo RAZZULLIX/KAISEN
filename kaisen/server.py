@@ -309,6 +309,27 @@ class DashboardServer:
             return
         engines = data.get("engines") or {}
         restored = 0
+        # Restore the operator's explicit pool size BEFORE booting engines:
+        # otherwise the first engine starts with its per-project default
+        # worker count (config default) and briefly / permanently grows the
+        # pool past the size the user dialled in.  Only pre-size when at
+        # least one engine of the active workspace is actually coming back.
+        want_workers = data.get("workers")
+        if isinstance(want_workers, int) and want_workers > 0:
+            will_restore = False
+            for pid0 in engines:
+                try:
+                    project0 = registry.get(pid0)
+                except Exception:
+                    project0 = None
+                if project0 is not None and self._in_active_workspace(project0):
+                    will_restore = True
+                    break
+            if will_restore:
+                try:
+                    get_worker_pool().set_count(want_workers)
+                except Exception:
+                    pass
         # Pre-register the whole restored roster BEFORE any engine starts its
         # producer threads.  Otherwise the first restored engine's 13
         # pipelines could grab every LLM slot before engine #2 even exists,

@@ -461,8 +461,9 @@ function adjustParallelGens(delta) {
   renderParallelGens();
   pushParallelGens();
 }
-async function killWorkerProcess(id) {
-  systemConfirm(`Kill the process worker ${id} is currently running? The worker survives and returns to idle.`, async () => {
+async function killWorkerProcess(id, displayId) {
+  const label = displayId ?? id;
+  systemConfirm(`Kill the process worker ${label} is currently running? The worker survives and returns to idle.`, async () => {
     try {
       const data = await api(`/api/workers/${id}/kill-process`, { method: 'POST' });
       systemAlert(data.message || (data.ok ? 'Process killed.' : 'Nothing to kill.'));
@@ -511,6 +512,10 @@ function fmtDuration(sec) {
 
 async function renderWorkers(workers, schema, telemetry, bestMetrics) {
   const ids = Object.keys(workers).map(Number).sort((a, b) => a - b);
+  // Display labels are always a dense 0..N-1 sequence. Internal worker IDs
+  // can have gaps after add/remove, but the dashboard must not show
+  // "Worker 4" as the first tab just because earlier IDs were retired.
+  const displayIndex = new Map(ids.map((id, i) => [id, i]));
   const runningCount = ids.filter(id => workers[id]?.status === 'running').length;
   workerCountEl.textContent = `${runningCount} ACTIVE`;
   if (lastUpdateEl) lastUpdateEl.textContent = `Sync: ${new Date().toLocaleTimeString()}`;
@@ -530,7 +535,7 @@ async function renderWorkers(workers, schema, telemetry, bestMetrics) {
       const tab = document.createElement('div');
       tab.className = 'tab';
       tab.dataset.id = id;
-      tab.textContent = `Worker ${id}`;
+      tab.textContent = `Worker ${displayIndex.get(id)}`;
       tab.setAttribute('role', 'button');
       tab.tabIndex = 0;
       tab.onclick = () => switchTab(id);
@@ -614,15 +619,16 @@ async function renderWorkers(workers, schema, telemetry, bestMetrics) {
         <div class="action-row">
           <div class="path-display" title="${escapeHtml(w.temp_dir || 'No active directory')}">${escapeHtml(w.temp_dir || 'No active directory')}</div>
           <button class="btn btn-primary" onclick="openFolder('${escapeHtml(w.temp_dir || '')}')"><span>📂</span> Open Folder</button>
-          ${isRunning ? `<button class="btn" style="border-color: var(--warning); color: var(--warning);" onclick="killWorkerProcess(${id})" title="Kill the running harness/candidate process — the worker survives">☠ Kill Process</button>` : ''}
-          <button class="btn btn-danger" onclick="killWorker(${id})"><span>⚠</span> Kill Worker</button>
+          ${isRunning ? `<button class="btn" style="border-color: var(--warning); color: var(--warning);" onclick="killWorkerProcess(${id}, ${displayIndex.get(id)})" title="Kill the running harness/candidate process — the worker survives">☠ Kill Process</button>` : ''}
+          <button class="btn btn-danger" onclick="killWorker(${id}, ${displayIndex.get(id)})"><span>⚠</span> Kill Worker</button>
         </div>
       `;
     }
     const tab = tabsContainer.querySelector(`.tab[data-id="${id}"]`);
     if (tab) {
       tab.className = `tab ${tabStateClass}`;
-      tab.textContent = isRunning ? `● Worker ${id} ●` : `Worker ${id}`;
+      const disp = displayIndex.get(id);
+      tab.textContent = isRunning ? `● Worker ${disp} ●` : `Worker ${disp}`;
       if (activeTab == id) tab.classList.add('active');
     }
   });
@@ -633,8 +639,9 @@ function switchTab(id) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.id == id));
   document.querySelectorAll('.worker-content').forEach(p => p.classList.toggle('active', p.dataset.id == id));
 }
-async function killWorker(id) {
-  systemConfirm(`Terminate worker ${id}?`, async () => {
+async function killWorker(id, displayId) {
+  const label = displayId ?? id;
+  systemConfirm(`Terminate worker ${label}?`, async () => {
     try {
       const data = await api(`/api/workers/${id}/kill`, { method: 'POST' });
       if (data.ok) systemAlert(data.message);

@@ -268,6 +268,13 @@ class WorkerPool:
         # them.
         self._retire_evts: Dict[int, "multiprocessing.Event"] = {}
         self._target = 0  # intended worker count; crashed workers respawn to it
+        # When the operator/UI explicitly sets the pool size (`set_count` /
+        # add/remove worker), that number is a global preference: starting a
+        # new project engine (which passes its own default_workers, often the
+        # config default) must not silently grow it again.  None means no
+        # explicit size has been dialled in yet, so per-project `start(n)`
+        # keeps its historical max(target, n) behavior.
+        self._pinned_target: Optional[int] = None
         # ── fair job scheduler (mirrors the LLM pool's generation model) ──
         # `_q` holds each project's waiting jobs (FIFO inside a project),
         # `_order` lists the projects with jobs waiting in SERVICE ORDER:
@@ -380,11 +387,19 @@ class WorkerPool:
 
     def start(self, count: int) -> None:
         """Ensure the global pool has AT LEAST `count` workers.  The pool is
-        shared: N projects calling start(4) still yield 4 workers, not 4N."""
+        shared: N projects calling start(4) still yield 4 workers, not 4N.
+
+        If the pool size was explicitly set (`set_count` / add/remove
+        worker), that explicit size is authoritative: starting a new
+        project with its default worker count must NOT grow the pool back
+        up.  Clear the pin by dialling a new count explicitly."""
         count = max(0, int(count))
         cap = self.max_count()
         with self._lock:
-            self._target = max(self._target, min(count, cap))
+            if self._pinned_target is not None:
+                self._target = max(0, min(self._pinned_target, cap))
+            else:
+                self._target = max(self._target, min(count, cap))
             self._top_up()
         self._ensure_pump_thread()
 
@@ -457,6 +472,8 @@ class WorkerPool:
     def add_worker(self) -> Dict[str, Any]:
         with self._lock:
             self._target += 1
+            if self._pinned_target is not None:
+                self._pinned_target = self._target
             return self._spawn_worker()
 
     def _requeue_held_job(self, worker_id: int) -> None:
@@ -510,6 +527,8 @@ class WorkerPool:
                 self._workers_state.pop(worker_id, None)
                 self._retire_evts.pop(worker_id, None)
                 self._target = max(0, self._target - 1)
+                if self._pinned_target is not None:
+                    self._pinned_target = self._target
                 return False
             st = self._workers_state.get(worker_id) or {}
             retire_evt = self._retire_evts.get(worker_id)
@@ -518,6 +537,8 @@ class WorkerPool:
             # not freeze for the grace period).
             del self._procs[worker_id]
             self._target = max(0, self._target - 1)
+            if self._pinned_target is not None:
+                self._pinned_target = self._target
         if kill:
             if requeue:
                 with self._lock:
@@ -570,6 +591,7 @@ class WorkerPool:
             t.join(timeout=2.0)
         with self._lock:
             self._target = 0
+            self._pinned_target = None
             for wid in list(self._procs.keys()):
                 self.remove_worker(wid, kill=True, requeue=False)
 
@@ -590,16 +612,22 @@ class WorkerPool:
             return len(self._procs)
 
     def set_count(self, n: int) -> int:
-        """Resize the pool to exactly `n` processes: adds idle workers, or
-        removes workers without losing work (a busy worker's in-flight job is
-        re-queued).  The pool is process-wide, so this works with or without
-        a project running — the size is remembered across restarts
-        (engine_pool.json).  Returns the effective count."""
+        """Resize the pool to exactly `n` processes and pin that size: adds
+        idle workers, or removes workers without losing work (a busy
+        worker's in-flight job is re-queued).  The pool is process-wide, so
+        this works with or without a project running — the size is
+        remembered across restarts (engine_pool.json).  A pinned size is
+        authoritative: new project engines with their own default worker
+        counts will not silently grow the pool.  Returns the effective
+        count."""
         n = max(1, int(n))
         self.shrink_to(n)
         while self.worker_count() < n:
             self.add_worker()
-        return self.worker_count()
+        eff = self.worker_count()
+        with self._lock:
+            self._pinned_target = eff
+        return eff
 
     def shrink_to(self, n: int) -> int:
         """Remove workers until the pool holds at most `n` processes.
@@ -617,6 +645,8 @@ class WorkerPool:
                     kill = st.get("status") == "running"
                     self.remove_worker(wid, kill=kill)
             self._target = n
+            if self._pinned_target is not None:
+                self._pinned_target = n
             return len(self._procs)
 
     def list_workers(self) -> List[Dict[str, Any]]:

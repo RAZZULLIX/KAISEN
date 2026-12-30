@@ -54,6 +54,31 @@ def test_shared_pool_is_one_singleton():
     assert pool_a is pool_b
 
 
+def test_manual_pool_count_is_not_grown_by_new_engine_start():
+    """Dialling the pool to 4 must stay 4 when a new project engine starts
+    and passes its own per-project default worker count (regression: adding
+    projects used to grow the pool to the config default/max)."""
+    pool = get_worker_pool()
+    pool.set_count(4)
+    assert pool.worker_count() == 4
+    # A new engine's startup request (typically config default 8) and even a
+    # larger project default must not grow the explicitly pinned pool.
+    pool.start(8)
+    assert pool.worker_count() == 4
+    pool.start(12)
+    assert pool.worker_count() == 4
+    # Explicit add / remove update the pinned size; a later start keeps it.
+    pool.add_worker()
+    assert pool.worker_count() == 5
+    pool.start(8)
+    assert pool.worker_count() == 5
+    pool.set_count(2)
+    assert pool.worker_count() == 2
+    pool.start(8)
+    assert pool.worker_count() == 2
+    reset_worker_pool()
+
+
 def test_many_engines_share_one_pool(tmp_path, tmp_cfg):
     """Two engines each requesting 3 workers must yield ONE pool of 3
     workers, not 6 — the '20 projects × N workers melts the machine' trap."""
