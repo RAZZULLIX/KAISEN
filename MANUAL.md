@@ -725,9 +725,12 @@ compile and honor the entry contract — try boldly, ship validly.
   cap, NOT a queue of requests: waiting pipelines are lightweight slot
   waiters with no generation number, prompt, or session; when a slot is
   granted, the prompt is built from the CURRENT champion and sent
-  immediately. The endpoint pool is SHARED: slot turns rotate between
-  projects, and no slot is reserved to a project unless it sets
-  `engine.reserve` (§9).
+  immediately. Lowering the cap is graceful: already-running generations
+  finish; retired pipelines only stop waiting/starting new work. The
+  endpoint pool is SHARED: slot turns rotate between projects, and no slot
+  is reserved to a project unless it sets `engine.reserve` (§9). The
+  dashboard **PARALLEL GENS** chip additionally sets a pool-wide active
+  generation target (see §9).
 - **Pause/Resume/Stop** — per project; pause drains in-flight work
   cleanly.
 - **Crash recovery** — the running pool (project + pipeline count) is
@@ -949,6 +952,17 @@ The moment a slot is granted, the prompt is built from the CURRENT champion
 and sent immediately. The endpoints are **shared, always** — a slot is
 granted for ONE generation and released the moment the stream ends, so no
 project can park on an endpoint:
+
+**Pool-wide PARALLEL GENS target (dashboard chip).** Calling
+`POST /api/engine/parallel_gens` without `project_id` sets the maximum
+number of **active generations across all projects** and applies the same
+per-project cap to every running engine. Lowering it is graceful:
+already-running generations continue to completion; no new generation starts
+while total active > target. Once active drains below the target, the normal
+fair level-fill resumes with `min(configured server slots, target)` as the
+slot budget (1 per waiting project, then 2, 3, ...), so existing generations
+above the new target are never cancelled. The target is persisted in
+`engine_pool.json` and restored before engines start.
 
 - **Nothing is reserved, nothing is capped (by default).** One project with
   `parallel_gens: 6` and six endpoints runs six generations at once; ten
@@ -1341,10 +1355,13 @@ The GUI itself is an HTTP client; everything is available over
   `state.goal`)
 - `POST /api/engine/switch|start|stop|pause` — pool controls
   (all take `project_id`)
-- `POST /api/engine/parallel_gens` — maximum LLM slots per project
-  (`{"project_id", "parallel_gens", "max_parallel"?, "reserve"?}`); this is
-  a slot-concurrency cap, not a generation queue — prompts are built from
-  the current champion only after a slot is granted.
+- `POST /api/engine/parallel_gens` — slot-concurrency cap, not a generation
+  queue; prompts are built from the current champion only after a slot is
+  granted. With `project_id`: maximum LLM slots for that project. Without
+  `project_id` (dashboard PARALLEL GENS chip): pool-wide active-generation
+  target across all projects; lowering it drains gracefully (running
+  generations finish, no new starts while active > target, then fair
+  level-fill resumes) and persists in `engine_pool.json`.
 - `POST /api/engine/workers` — runtime worker control:
   `{"project_id", "count", "max_workers"?, "reserve_workers"?}` — `count`
   resizes the SHARED pool (adds idle workers, or removes workers — a busy

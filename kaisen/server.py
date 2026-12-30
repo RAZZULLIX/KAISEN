@@ -284,6 +284,9 @@ class DashboardServer:
                 "selected": self._selected_project_id,
                 # The worker pool is process-wide: one number for the pool.
                 "workers": pool_size,
+                # Pool-wide active-generation target (dashboard PARALLEL GENS
+                # chip); None = use all configured server slots.
+                "pool_parallel_gens": self._pool_parallel_cap(),
                 "engines": {
                     pid: {
                         "parallel_gens": getattr(eng, "_parallel_gens", 1),
@@ -307,6 +310,15 @@ class DashboardServer:
         data = load_json(self._pool_file, None)
         if not isinstance(data, dict):
             return
+        # Restore the pool-wide active-generation target BEFORE booting any
+        # engine so restored producers cannot briefly exceed the operator's
+        # PARALLEL GENS chip value.  Absent in old files -> None (all slots).
+        pool_pg = data.get("pool_parallel_gens")
+        if pool_pg is not None:
+            try:
+                self._shared_orchestrator().set_pool_parallel_gens(pool_pg)
+            except Exception:
+                pass
         engines = data.get("engines") or {}
         restored = 0
         # Restore the operator's explicit pool size BEFORE booting engines:
@@ -510,6 +522,19 @@ class DashboardServer:
         if self.engine is not None:
             return self.engine.orchestrator
         return self._shared_orchestrator()
+
+    def _pool_parallel_cap(self) -> Optional[int]:
+        """Read the pool-wide active-generation target without creating an
+        orchestrator just to report it (FakeEngine tests have none)."""
+        orch = getattr(self, "_base_orchestrator", None)
+        if orch is None and self.engine is not None:
+            orch = getattr(self.engine, "orchestrator", None)
+        if orch is None:
+            return None
+        try:
+            return orch.pool_parallel_gens()
+        except Exception:
+            return None
 
 
     # ------------------------------------------------------------------ #
@@ -2819,9 +2844,15 @@ class DashboardServer:
         })
 
     def _parallel_gens_pool(self) -> Dict[str, Any]:
-        """{min, max, engines} of the pool's parallel-slot caps ({} when
-        nothing is running).  parallel_gens is a max concurrent slot cap,
-        not a queue depth."""
+        """{min, max, engines, pool_cap} of the pool's parallel-generation
+        settings ({} when nothing is running).
+
+        The dashboard PARALLEL GENS chip is the POOL-WIDE target: maximum
+        ACTIVE generations across all projects.  `pool_parallel_gens` lives
+        on the shared orchestrator and is reported as min=max=pool_cap when
+        set; per-project `parallel_gens` remain max slots for one project.
+        When no pool target was ever set, min/max show the per-project caps
+        (legacy behavior).  It is a slot cap, never a generation queue."""
         vals: List[int] = []
         for eng in self.engines.values():
             try:
@@ -2830,7 +2861,13 @@ class DashboardServer:
                 continue
         if not vals:
             return {}
-        return {"min": min(vals), "max": max(vals), "engines": len(vals)}
+        cap = self._pool_parallel_cap()
+        if cap is not None:
+            return {"min": cap, "max": cap, "engines": len(vals),
+                    "pool_cap": cap, "engine_min": min(vals),
+                    "engine_max": max(vals)}
+        return {"min": min(vals), "max": max(vals), "engines": len(vals),
+                "pool_cap": None}
 
     async def _api_modelstats(self, request):
         """Per-(server, skill) scoreboard: attempts / one-shots / wins /
@@ -3148,17 +3185,20 @@ class DashboardServer:
         return _json({"ok": ok, "message": f"Worker {wid} process killed." if ok else f"Worker {wid} has no running process."})
 
     async def _api_engine_parallel_gens(self, request):
-        """PARALLEL GENERATIONS for a project — the maximum number of LLM
-        slots this project may hold at once (and, optionally, its spend cap
-        and reservation).  It is a concurrency/slot cap, NOT a queue depth:
-        there is no generation queue.  Producers wait for a ready slot; only
-        once a slot is granted do they allocate a generation and build its
-        prompt from the CURRENT champion.  A best result found while they
-        wait is therefore used immediately by the next generation.
+        """PARALLEL GENERATIONS - a slot cap, never a generation queue.
 
-        WITHOUT a project_id the count applies to EVERY active engine in the
-        pool (the dashboard chip is a pool-wide knob); WITH one, it targets
-        that engine only.
+        WITH a project_id: maximum LLM slots THAT PROJECT may hold at once
+        (plus optional spend cap and reservation).  Producers wait for a
+        ready slot; only after a slot is granted are generation number,
+        prompt, and session created from the CURRENT champion.
+
+        WITHOUT a project_id (the dashboard PARALLEL GENS chip): sets the
+        POOL-WIDE active-generation target across all projects AND applies
+        the same per-project cap to every active engine.  Lowering the
+        target is graceful: already-running generations continue to
+        completion; no new generation starts while total active > target;
+        after draining to the target, normal fair level-fill distribution
+        resumes (1 per waiting project, then 2, 3, ... up to the target).
 
         Body: {"parallel_gens": N, "project_id": "?",
                "max_parallel": N|null, "reserve": bool}"""
@@ -3187,11 +3227,21 @@ class DashboardServer:
                           "project_id": eng.project.id})
         if not self.engines:
             return _json({"ok": False, "error": "no engine running"}, 400)
+        # Pool-wide chip: install the global active-generation target FIRST
+        # so a slot freed during per-engine cap updates cannot be granted
+        # above the new target.  n <= 0 ("auto") = clear the extra target.
+        target = n if n > 0 else None
+        try:
+            self._shared_orchestrator().set_pool_parallel_gens(target)
+        except Exception:
+            pass
         applied: Dict[str, int] = {}
         for eid, eng in list(self.engines.items()):
             applied[eid] = int(eng.set_parallel_gens(n))
         self._persist_engine_pool()
-        return _json({"ok": True, "parallel_gens": n, "applied": applied})
+        return _json({"ok": True, "parallel_gens": n,
+                      "pool_parallel_gens": self._pool_parallel_cap(),
+                      "applied": applied})
 
     async def _api_worker_kill_legacy(self, request):
         eng = self._require_engine()

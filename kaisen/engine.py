@@ -545,7 +545,10 @@ class ProjectEngine:
         This is a slot/concurrency cap, NOT a generation queue: it sizes the
         number of slot-waiting pipelines (producers).  No generation number,
         prompt, or session exists until a slot is granted; then the prompt is
-        built from the CURRENT champion and sent immediately.  `0` = auto
+        built from the CURRENT champion and sent immediately.  Lowering the
+        cap is graceful: already-running generations continue to completion;
+        retired pipelines only stop waiting for / starting new work, and the
+        extra producers exit after their current generation.  `0` = auto
         (total configured LLM slot capacity).  Returns the effective count."""
         try:
             n = int(n)
@@ -861,7 +864,11 @@ class ProjectEngine:
                 raw = ""
                 llm_t0 = time.time()
                 prepared = False
+                # Waiting for a slot is cancellable by pipeline retirement;
+                # an already-running generation is NOT (only engine stop or
+                # explicit session cancellation may interrupt it).
                 wait_cancel = _CancelFlag(self._stop, stop_event)
+                active_cancel = _CancelFlag(self._stop)
 
                 def _prepare():
                     nonlocal gen, gen_dir, prompt, session, llm_t0, prepared
@@ -876,7 +883,7 @@ class ProjectEngine:
                         prompt = self._build_prompt(gen, code, champion_path)
                     (gen_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
                     session = self.sessions.begin(kind="code", gen=gen, prompt=prompt)
-                    session.cancel = wait_cancel
+                    session.cancel = active_cancel
                     with self._lock:
                         self._active_generations += 1
                     prepared = True

@@ -405,8 +405,8 @@ function renderParallelGens() {
     chip.title = mixed
       ? `Parallel generations — pool-wide. Projects disagree right now: ${gensSpread.min} to ${gensSpread.max} (a KAI run or a per-project change). +/- sets them all.`
       : gensProjects
-        ? `Parallel generations — pool-wide (${gensProjects} active projects)`
-        : 'Parallel generations — pool-wide';
+        ? `Parallel generations — pool-wide target for active generations (${gensProjects} active projects). Lowering drains existing generations gracefully, then resumes fair fill.`
+        : 'Parallel generations — pool-wide active-generation target';
   }
 }
 

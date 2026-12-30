@@ -106,6 +106,15 @@ deliberately tolerant, because LLMs decorate everything:
   starts that generation immediately. If a worker finds a new best while a
   producer is waiting, the next generation starts from that new best
   instead of a stale queued prompt.
+- **Pool-wide PARALLEL GENS target (dashboard chip).** Calling
+  `POST /api/engine/parallel_gens` without `project_id` sets the maximum
+  number of **active generations across all projects** (and applies the
+  same per-project cap to every active engine). Lowering it is graceful:
+  already-running generations continue to completion; **no new generation
+  starts while total active > target**. Once active drains to the target,
+  normal fair level-fill resumes with `min(configured server slots, target)`
+  as the slot budget (1 per waiting project, then 2, 3, ...). The target is
+  persisted in `engine_pool.json` and restored before engines start.
 - Standard projects share all configured slots **level by level**: every
   waiting project gets 1 slot, then every project gets a 2nd, then a 3rd,
   and so on, until the pool is saturated (13 slots across 8 projects =

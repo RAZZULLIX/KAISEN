@@ -110,10 +110,13 @@ generation queue**: waiting producers hold no generation number, prompt, or
 session; when a slot is granted they build the prompt from the **current
 champion** and send immediately, so a newly found best is used right away.
 Slots are distributed round-robin/evenly whether there are more projects
-than slots or more slots than projects. The worker pool is shared the same
-way; each project's `max_workers`/`reserve_workers` settings are opt-in pins
-only, and standard projects leave them unset. See `docs/KAI.md` and
-`docs/SETS.md`.
+than slots or more slots than projects. The dashboard **PARALLEL GENS** chip
+also sets a **pool-wide active-generation target**: lowering it never kills
+running generations; new starts pause while total active > target, then fair
+level-fill resumes at the target (1 per waiting project, then 2, 3, ...). The
+target persists across restarts. The worker pool is shared the same way; each
+project's `max_workers`/`reserve_workers` settings are opt-in pins only, and
+standard projects leave them unset. See `docs/KAI.md` and `docs/SETS.md`.
 
 Agent-writer notes: for local llama.cpp servers the raw `/completion`
 endpoint applies no server-side chat template — but KAISEN frames every

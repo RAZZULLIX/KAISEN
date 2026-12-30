@@ -465,6 +465,27 @@ def test_engine_parallel_gens_scoped_to_pid(api):
     assert srv.engines["a-proj"]._parallel_gens == 2  # untouched
 
 
+def test_pool_wide_parallel_gens_sets_pool_target(api):
+    srv, base = api
+    _seed_engines(srv, ["a-proj", "b-proj"])
+    r = requests.post(base + "/api/engine/parallel_gens",
+                      json={"parallel_gens": 3}, timeout=5)
+    assert r.status_code == 200 and r.json()["ok"]
+    assert r.json()["pool_parallel_gens"] == 3
+    assert srv._shared_orchestrator().pool_parallel_gens() == 3
+    assert srv.engines["a-proj"]._parallel_gens == 3
+    assert srv.engines["b-proj"]._parallel_gens == 3
+    pool = srv._parallel_gens_pool()
+    assert pool["min"] == pool["max"] == pool["pool_cap"] == 3
+    # Per-project changes cap that project but never move the pool target.
+    r2 = requests.post(base + "/api/engine/parallel_gens",
+                       json={"parallel_gens": 5, "project_id": "a-proj"}, timeout=5)
+    assert r2.status_code == 200 and r2.json()["parallel_gens"] == 5
+    assert srv.engines["a-proj"]._parallel_gens == 5
+    assert srv._shared_orchestrator().pool_parallel_gens() == 3
+    assert srv._parallel_gens_pool()["pool_cap"] == 3
+
+
 def test_engine_fuzzy_endpoint(api):
     srv, base = api
     _seed_engines(srv, ["a-proj"])

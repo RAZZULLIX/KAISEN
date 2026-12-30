@@ -1508,6 +1508,12 @@ class ModelOrchestrator:
         # recomputed from the number of running projects so 8 projects on 13
         # slots take 2/2/.../1 instead of the first project grabbing all 13.
         self._engine_auto: dict[str, bool] = {}
+        # POOL-WIDE parallel generation target (the dashboard PARALLEL GENS
+        # chip): maximum ACTIVE generations across ALL projects.  None means
+        # "use every configured server slot".  Lowering this never cancels
+        # in-flight generations: new grants pause while active > target,
+        # then resume at the target with the normal fair level-fill.
+        self._pool_parallel_gens: Optional[int] = None
         # When an auto engine registered / last had a pipeline waiting.
         # A freshly restored engine counts for the first few seconds even
         # before its producers ask for a slot (startup fairness), then an
@@ -1716,6 +1722,31 @@ class ModelOrchestrator:
             self._engine_last_wait_at.setdefault(key, 0.0)
         with self._free_slot:
             self._free_slot.notify_all()
+
+    def set_pool_parallel_gens(self, n: Optional[int]) -> Optional[int]:
+        """Set the POOL-WIDE active-generation target (None/<=0 = no extra
+        target; use configured server capacity).  Lowering it is graceful:
+        existing generations keep streaming; `_pick_server` refuses new
+        grants while total live generations >= target, then resumes fair
+        level-fill below target."""
+        with self._lock:
+            if n is None:
+                self._pool_parallel_gens = None
+            else:
+                try:
+                    v = int(n)
+                except (TypeError, ValueError):
+                    v = 0
+                self._pool_parallel_gens = max(1, v) if v > 0 else None
+            cap = self._pool_parallel_gens
+        with self._free_slot:
+            self._free_slot.notify_all()
+        return cap
+
+    def pool_parallel_gens(self) -> Optional[int]:
+        """Current pool-wide active-generation target, or None."""
+        with self._lock:
+            return self._pool_parallel_gens
 
     def unregister_engine(self, engine_key: str) -> None:
         """An engine stopped/paused: remove it from the fair-share roster."""
@@ -2175,7 +2206,10 @@ class ModelOrchestrator:
         and builds the prompt from the CURRENT champion, then streams
         immediately.  `reserve=True` (project spec `engine.reserve`) holds
         the endpoint for this pipeline across generations; `max_parallel`
-        (project spec `engine.max_parallel`) is an optional extra spend cap."""
+        (project spec `engine.max_parallel`) is an optional extra spend cap.
+        The dashboard chip also installs a pool-wide active-generation
+        target; existing active generations above it continue, while new
+        grants pause until the pool drains below it."""
         retries = max_retries if max_retries is not None else int(self.cfg.llm.get("max_retries", 3))
         backoff = float(self.cfg.llm.get("retry_backoff", 2.0))
         last_err: Optional[str] = None
@@ -2186,9 +2220,10 @@ class ModelOrchestrator:
         pipeline_key = f"{engine_key}|{pipeline_id}" if engine_key else None
         self._status.update({"state": "writing", "last_activity": time.time()})
         prepared = prepare is None
+        stream_cancel = cancel_event
         try:
             for attempt in range(retries):
-                sid = self._acquire_server(cancel_event=cancel_event,
+                sid = self._acquire_server(cancel_event=stream_cancel,
                                            session=(session if prepared else None),
                                            min_tier=min_tier, skill=skill,
                                            pipeline_key=pipeline_key,
@@ -2204,9 +2239,15 @@ class ModelOrchestrator:
                         if session is not None:
                             session.server_id = sid
                             session.waiting = False
+                            # Slot wait uses the caller's cancel flag (which
+                            # includes pipeline retirement); once a generation
+                            # is prepared, only its own session/engine stop can
+                            # cancel it - shrinking parallel_gens must let it
+                            # finish.
+                            stream_cancel = getattr(session, "cancel", cancel_event)
                     elif session is not None:
                         session.server_id = sid
-                    out = s.request_stream(prompt, on_token=on_token, cancel_event=cancel_event,
+                    out = s.request_stream(prompt, on_token=on_token, cancel_event=stream_cancel,
                                            templated=templated)
                     self._status.update({"state": "idle"})
                     self.record_call(sid, skill, self._call_cost(s, prompt, out))
@@ -2443,6 +2484,14 @@ class ModelOrchestrator:
         no endpoint idles while work waits.  A pipeline WITHOUT a key (plain
         callers) keeps the per-request pick.
 
+        POOL-WIDE TARGET (`pool_parallel_gens`, set by the dashboard
+        PARALLEL GENS chip without `project_id`): caps the TOTAL active
+        generations across all projects.  Lowering it never cancels active
+        generations; `_pick_server` refuses new grants while
+        `sum(_live) >= target`.  Once active drains below the target, the
+        normal fair level-fill resumes using `min(configured slots, target)`
+        as the slot budget.
+
         Per-skill model allowlists (config llm.allowlists) HARD-filter the
         candidates — a skill can be pinned to (or banned from) specific
         models or tiers. With config llm.routing = "adaptive", the best
@@ -2456,6 +2505,15 @@ class ModelOrchestrator:
 # ── parallel generations: SHARED by default, opt-in reserve ──
             if pipeline_key:
                 engine_key = pipeline_key.split("|", 1)[0]
+                # POOL-WIDE TARGET (dashboard PARALLEL GENS chip): cap the
+                # TOTAL active generations across all projects.  If a
+                # runtime reduction leaves more generations running than
+                # the new target, they all continue; no new grant happens
+                # until the active count has drained below the target.
+                # Then normal fair level-fill resumes up to the target.
+                if self._pool_parallel_gens is not None \
+                        and sum(self._live.values()) >= self._pool_parallel_gens:
+                    return None
                 # FAIR ROUND-ROBIN BETWEEN PROJECTS (one generation per
                 # turn): while other projects are queueing, only the head of
                 # the service queue may take a free slot.  A project ALONE
@@ -2480,6 +2538,8 @@ class ModelOrchestrator:
                     srv2 = self._servers.get(sid2)
                     if srv2 is not None and srv2.enabled:
                         total_slots += max(1, int(srv2.max_concurrent or 1))
+                if self._pool_parallel_gens is not None:
+                    total_slots = min(total_slots, self._pool_parallel_gens)
                 total_slots = max(1, total_slots)
                 # Projects that are waiting for an LLM slot share the
                 # pool.  A freshly restored engine also counts for a short

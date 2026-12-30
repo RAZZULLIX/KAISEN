@@ -93,14 +93,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **No generation queue: `parallel_gens` is an LLM slot cap.** Waiting
-  producers are lightweight slot waiters only — no generation number,
-  prompt, session, or run directory is created until a slot is granted.
-  When a slot is granted, KAISEN reads the CURRENT champion, builds the
-  prompt, and sends immediately; a best result found while waiting is used
-  by the next generation instead of a stale queued prompt. API comments,
-  KAI docs, manual, README, dashboard settings wording, and regression
-  tests updated.
+- **No generation queue; pool-wide PARALLEL GENS target.** Waiting producers
+  are lightweight slot waiters only — no generation number, prompt, session,
+  or run directory is created until a slot is granted. When a slot is
+  granted, KAISEN reads the CURRENT champion, builds the prompt, and sends
+  immediately; a best result found while waiting is used by the next
+  generation instead of a stale queued prompt. The dashboard PARALLEL GENS
+  chip (pool-wide API call) now also sets a global active-generation target:
+  lowering it never cancels running generations; no new generation starts
+  while total active > target; after draining, fair level-fill resumes with
+  `min(configured slots, target)` and the target persists in
+  `engine_pool.json`. API comments, KAI docs, manual, README, dashboard
+  wording, and regression tests updated.
 
 ### Changed
 

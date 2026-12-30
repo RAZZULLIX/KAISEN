@@ -56,6 +56,95 @@ def test_request_stream_prepare_runs_after_slot_grant(orch, monkeypatch):
     assert srv.inflight == 0
 
 
+def test_prepare_uses_active_cancel_not_slot_wait_cancel(orch, monkeypatch):
+    """Pipeline retirement cancels slot waiters, never an active generation:
+    once prepare() has built the session, streaming uses session.cancel."""
+    srv = _server(orch, "s", tier="small", max_concurrent=1)
+    _register(orch, srv)
+    wait_cancel = threading.Event()
+    active_cancel = threading.Event()
+    seen = {}
+
+    class Sess:
+        server_id = None
+        waiting = False
+        cancel = active_cancel
+
+    def fake_stream(prompt, on_token=None, cancel_event=None, templated=False):
+        seen["cancel"] = cancel_event
+        return "ok"
+
+    monkeypatch.setattr(srv, "request_stream", fake_stream)
+    out, sid = orch.request_stream("", prepare=lambda: ("p", Sess()),
+                                   cancel_event=wait_cancel,
+                                   engine_key="p", pipeline_id=0)
+    assert (out, sid) == ("ok", "s")
+    assert seen["cancel"] is active_cancel
+
+
+def test_pool_parallel_cap_drains_gracefully_and_resumes_at_target(orch):
+    """Lowering the pool-wide PARALLEL GENS target never cancels live
+    generations; new grants wait until active drains below the target."""
+    servers = [_server(orch, f"c{i}", tier="large", max_concurrent=1)
+               for i in range(6)]
+    _register(orch, *servers)
+    got = [orch._pick_server("tiny", pipeline_key=f"p{i}|0") for i in range(6)]
+    assert all(got) and sum(orch._live.values()) == 6
+    orch.set_pool_parallel_gens(3)
+    assert sum(orch._live.values()) == 6       # existing generations stay live
+    assert orch._pick_server("tiny", pipeline_key="p6|0") is None
+    for i in range(3):
+        orch.release(got[i])
+        orch._generation_done(f"p{i}|0")
+    assert sum(orch._live.values()) == 3
+    assert orch._pick_server("tiny", pipeline_key="p6|0") is None  # at cap
+    orch.release(got[3])
+    orch._generation_done("p3|0")
+    assert sum(orch._live.values()) == 2
+    nxt = orch._pick_server("tiny", pipeline_key="p6|0")
+    assert nxt is not None
+    assert sum(orch._live.values()) == 3
+    for i in (4, 5):
+        orch.release(got[i])
+        orch._generation_done(f"p{i}|0")
+    orch.release(nxt)
+    orch._generation_done("p6|0")
+    orch.set_pool_parallel_gens(None)
+
+
+def test_pool_target_uses_fair_level_fill(orch):
+    """With the pool target below configured slots, waiting projects get 1
+    each (then 2, ...) and rotate fairly instead of one project taking 2."""
+    servers = [_server(orch, f"f{i}", tier="large", max_concurrent=1)
+               for i in range(4)]
+    _register(orch, *servers)
+    for k in ("a", "b", "c"):
+        orch.register_engine(k, auto=False)
+        orch._need_enter(k)
+    orch.set_pool_parallel_gens(2)
+    try:
+        a = orch._pick_server("tiny", pipeline_key="a|0")
+        b = orch._pick_server("tiny", pipeline_key="b|0")
+        assert a and b and sum(orch._live.values()) == 2
+        # c is the head waiter; its turn is spent on the cap boundary.
+        assert orch._pick_server("tiny", pipeline_key="c|0") is None
+        orch.release(a)
+        orch._generation_done("a|0")
+        assert sum(orch._live.values()) == 1
+        # b must not take a second slot while c waits for its first.
+        assert orch._pick_server("tiny", pipeline_key="b|1") is None
+        c = orch._pick_server("tiny", pipeline_key="c|0")
+        assert c is not None and sum(orch._live.values()) == 2
+        orch.release(b)
+        orch._generation_done("b|0")
+        orch.release(c)
+        orch._generation_done("c|0")
+    finally:
+        orch.set_pool_parallel_gens(None)
+        for k in ("a", "b", "c"):
+            orch._need_exit(k)
+
+
 def test_tier_rank_ordering():
     assert TIER_RANK == {"tiny": 0, "small": 1, "large": 2}
 
