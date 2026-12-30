@@ -1477,11 +1477,13 @@ class ModelOrchestrator:
         self._servers: Dict[str, Server] = {}
         self._active_ids: List[str] = []
         self._rr = 0
-        # PARALLEL GENERATIONS share the pool.  A slot is granted for ONE
-        # generation and released when the stream ends, so no project can
-        # park on an endpoint: `_last` maps "engine|pipeline" -> the endpoint
-        # that pipeline last streamed on (cache affinity + telemetry), and it
-        # is NOT a quota.
+        # PARALLEL GENERATIONS share the pool: parallel_gens caps how many
+        # LLM slots a project may hold at once, not a queue of generations.
+        # A slot is granted for ONE generation and released when the stream
+        # ends, so no project can park on an endpoint: `_last` maps
+        # "engine|pipeline" -> the endpoint that pipeline last streamed on
+        # (cache affinity + telemetry), and it is NOT a quota.  A pipeline
+        # waiting for a slot holds no prompt/session/generation.
         self._last: dict[str, str] = {}
         # OPT-IN reservation (project spec `engine.reserve: true`): a
         # reserving project HOLDS its endpoint across generations so its
@@ -2146,8 +2148,16 @@ class ModelOrchestrator:
         engine_key: Optional[str] = None,
         reserve: bool = False,
         max_parallel: Optional[int] = None,
+        prepare: Optional[Callable[[], tuple]] = None,
     ) -> tuple:
         """Stream a completion token-by-token (see Server.request_stream).
+
+        `prepare` (optional): called after a server slot is acquired and
+        before sending the request; returns ``(prompt, session)`` so an
+        engine builds its prompt/session from the current champion only
+        when a slot is actually available.  There is NO generation queue:
+        waiting pipelines are slot waiters only (no generation number,
+        prompt, or session exists until the slot is granted).
 
         Returns (full_text, server_id).  Raises ServerError when all servers
         fail and GenerationCancelled when `cancel_event` is set mid-stream
@@ -2158,13 +2168,14 @@ class ModelOrchestrator:
         LLM is streaming before it finishes.
 
         `engine_key` + `pipeline_id`: the engine's identity + producer
-        index identify one PARALLEL GENERATION of a project.  The pool is
-        SHARED by default — a slot is granted for this generation only, and
-        generations rotate between projects.  `reserve=True` (project spec
-        `engine.reserve`) holds the endpoint for this pipeline across
-        generations so the project always has a server; `max_parallel`
-        (project spec `engine.max_parallel`) caps how many generations this
-        project may have in flight at once."""
+        index identify one pipeline that may use an LLM slot.  `parallel_gens`
+        sizes these pipelines = the maximum number of slots the project may
+        hold at once; it does NOT prequeue requests.  A slot is granted for
+        one generation only, the pipeline calls `prepare()` after the grant
+        and builds the prompt from the CURRENT champion, then streams
+        immediately.  `reserve=True` (project spec `engine.reserve`) holds
+        the endpoint for this pipeline across generations; `max_parallel`
+        (project spec `engine.max_parallel`) is an optional extra spend cap."""
         retries = max_retries if max_retries is not None else int(self.cfg.llm.get("max_retries", 3))
         backoff = float(self.cfg.llm.get("retry_backoff", 2.0))
         last_err: Optional[str] = None
@@ -2174,15 +2185,27 @@ class ModelOrchestrator:
         # against a project's generations or hold an endpoint.
         pipeline_key = f"{engine_key}|{pipeline_id}" if engine_key else None
         self._status.update({"state": "writing", "last_activity": time.time()})
+        prepared = prepare is None
         try:
             for attempt in range(retries):
-                sid = self._acquire_server(cancel_event=cancel_event, session=session,
+                sid = self._acquire_server(cancel_event=cancel_event,
+                                           session=(session if prepared else None),
                                            min_tier=min_tier, skill=skill,
                                            pipeline_key=pipeline_key,
                                            reserve=reserve,
                                            max_parallel=max_parallel)
                 s = self._servers[sid]
                 try:
+                    if prepare is not None and not prepared:
+                        built = prepare()
+                        if built is not None:
+                            prompt, session = built
+                        prepared = True
+                        if session is not None:
+                            session.server_id = sid
+                            session.waiting = False
+                    elif session is not None:
+                        session.server_id = sid
                     out = s.request_stream(prompt, on_token=on_token, cancel_event=cancel_event,
                                            templated=templated)
                     self._status.update({"state": "idle"})
@@ -2399,23 +2422,26 @@ class ModelOrchestrator:
         remaining ties, and busy servers fall through so the pipeline never
         stalls.
 
-        PARALLEL GENERATIONS SHARE THE POOL: when `pipeline_key` is given
-        (an engine's parallel-generations producer), a slot is granted for
-        ONE generation and nothing is held between generations, so no
-        project can park on the pool.  Endpoints are chosen in priority
-        order (the higher bracket is exhausted first), then by this
-        pipeline's last endpoint (KV/prefill cache affinity), then in
-        rotation across equal boxes, so `parallel_gens=N` spreads over N
-        identical endpoints.  When several PROJECTS contend for a smaller
-        pool, the engine at the head of the service queue goes first and
-        every attempt sends it to the back: generations ROTATE between
-        projects instead of the first one taking everything.  A project
-        alone in the queue is never held back — nothing is capped per
-        project unless it opts in (`max_parallel` = spend cap,
-        `reserve` = hold its endpoints across generations).  Availability
-        is the live `acquire()` (inflight < real capacity), so a freed slot
-        is taken immediately and no endpoint idles while work waits.  A
-        pipeline WITHOUT a key (plain callers) keeps the per-request pick.
+        PARALLEL GENERATIONS SHARE THE POOL: `parallel_gens` is the maximum
+        number of slots a project may hold at once — NOT a queue of
+        generations.  A waiting pipeline is a lightweight slot waiter: it has
+        no generation number, prompt or session yet.  When `pipeline_key` is
+        given, a slot is granted for ONE attempt and nothing is held between
+        generations, so no project can park on the pool.  Only after the
+        grant does the caller prepare its prompt from the current champion
+        and stream (see `request_stream(prepare=...)`).  Endpoints are chosen
+        in priority order, then by this pipeline's last endpoint (KV/prefill
+        affinity), then rotation across equal boxes, so `parallel_gens=N`
+        spreads over N identical endpoints.  When several PROJECTS contend
+        for a smaller pool, the engine at the head of the service queue goes
+        first and every attempt sends it to the back: slot turns ROTATE
+        between projects instead of the first one taking everything.  A
+        project alone in the queue is never held back — nothing is capped
+        per project unless it opts in (`max_parallel` = spend cap,
+        `reserve` = hold endpoints).  Availability is the live `acquire()`
+        (inflight < real capacity), so a freed slot is taken immediately and
+        no endpoint idles while work waits.  A pipeline WITHOUT a key (plain
+        callers) keeps the per-request pick.
 
         Per-skill model allowlists (config llm.allowlists) HARD-filter the
         candidates — a skill can be pinned to (or banned from) specific

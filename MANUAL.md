@@ -250,7 +250,7 @@ projects/<id>/
 | `metrics` | `{key: {direction: lower\|higher, weight: float, unit?: str, constraint?: float}}` — at least one required. A `constraint` is a HARD gate: violating it rejects the candidate outright (outcome `constraint_violated`) — no fitness weighting can compensate. Enforce "without changing the output" here, not in a prompt |
 | `goal` | the SUCCESS goal: `{when: {metric, op, value}, then: [...]}` — when the champion satisfies it, the project is STOPPED and reported, and it is not resumed on the next start (*Success goals* below) |
 | `telemetry` | `{enabled, progress_token, live_fields}` — harness progress protocol (§6) |
-| `engine` | `{workers, parallel_gens, max_parallel, reserve, autofix, retention, build_cache}` — startup sizing (project > config > 1/1). `parallel_gens`/`workers` here are the STARTUP defaults: a runtime change (KAI `RUN WITH k` / `WORKERS n`, the dashboard chips, `POST /api/engine/parallel_gens|workers`) is REMEMBERED across restarts for that project, and the API/GUI always report the running values. `parallel_gens` = how many generations of this project may stream at once; `max_parallel` = OPTIONAL ceiling on that (spend guard); `reserve` = OPTIONAL, hold this project's endpoints instead of sharing the pool (§9). `workers` is a MINIMUM for the SHARED pool (§8): the pool is process-wide, so N projects each asking 4 workers still yield 4 workers, not 4N; `autofix: {tries, repair}` sets per-project compile-loop caps (KAI override > spec > config); `retention: {enabled, keep_last, keep_best}` opt-in pruning of old `runs/gen_*` dirs (§8); `build_cache: true` routes the build through a per-project ccache masquerade (`CCACHE_DIR` = `projects/<id>/.kaisen_cache`) so unchanged translation units reuse across generations — off by default, needs ccache on PATH (§6) |
+| `engine` | `{workers, parallel_gens, max_parallel, reserve, autofix, retention, build_cache}` — startup sizing (project > config > 1/1). `parallel_gens`/`workers` here are the STARTUP defaults: a runtime change (KAI `RUN WITH k` / `WORKERS n`, the dashboard chips, `POST /api/engine/parallel_gens|workers`) is REMEMBERED across restarts for that project, and the API/GUI always report the running values. `parallel_gens` = the MAXIMUM number of LLM slots this project may hold at once (a concurrency cap, NOT a number of generation requests to pre-queue: there is NO generation queue — waiting pipelines hold no generation number/prompt/session; once a slot is granted, the prompt is built from the CURRENT champion and sent immediately); `max_parallel` = OPTIONAL extra ceiling (spend guard); `reserve` = OPTIONAL, hold this project's endpoints instead of sharing the pool (§9). `workers` is a MINIMUM for the SHARED pool (§8): the pool is process-wide, so N projects each asking 4 workers still yield 4 workers, not 4N; `autofix: {tries, repair}` sets per-project compile-loop caps (KAI override > spec > config); `retention: {enabled, keep_last, keep_best}` opt-in pruning of old `runs/gen_*` dirs (§8); `build_cache: true` routes the build through a per-project ccache masquerade (`CCACHE_DIR` = `projects/<id>/.kaisen_cache`) so unchanged translation units reuse across generations — off by default, needs ccache on PATH (§6) |
 | `select.hysteresis` | champion replacement threshold; 1 = any improvement, 1.1 = must beat the champion by 10% (values < 1 are clamped to 1) |
 | `guardrails` | `{enabled, allow_extra, deny_extra}` — extra command rules |
 | `prompts` | `{generation_dir, goal, study, lesson, generation_boost}` — prompt templates. A project can override any default prompt block by placing `<name>.md` in `prompts/blocks/` (e.g. `output_format.md`), and set `prompts.generation_boost` to replace the built-in full-program tail (e.g. for unified-diff projects). |
@@ -702,9 +702,11 @@ compile and honor the entry contract — try boldly, ship validly.
   worker's telemetry card names the project it is serving right now.
 
 - **Generations are never queued.** A generation is a zero-second
-  decision: the producers keep generating and only the WORKER JOS they
-  produce are queued, bounded globally as above.  A slow harness (or a
-  full backlog) can never turn into a stalled producer
+  decision: producers wait for a ready LLM slot before creating a
+  generation number, prompt, or session; once granted they build the
+  prompt from the CURRENT champion and send it immediately. Only the WORKER
+  JOBS they produce are queued, bounded globally as above. A slow harness
+  (or a full backlog) can never turn into a stalled producer.
 - **Worker resizes never lose jobs.** Adding workers is pure growth
   (the queue is untouched).  Removing a worker is graceful: it finishes
   its in-flight job and delivers the result, THEN exits.  A forced kill
@@ -718,10 +720,14 @@ compile and honor the entry contract — try boldly, ship validly.
 - **Champion selection** — weighted composite fitness with hysteresis;
   strict improvements (or factor improvements) replace the champion.
 - **Dedup** — semantic-hash duplicate candidates are skipped.
-- **Parallel generations** (`parallel_gens: k`) — k generations of this
-  project may stream at once, sharing the champion.  The endpoint pool is
-  SHARED: generations rotate between projects, and no slot is reserved to
-  a project unless it sets `engine.reserve` (§9).
+- **Parallel generations** (`parallel_gens: k`) — this project may hold at
+  most k LLM slots at once, sharing the champion. It is a slot/concurrency
+  cap, NOT a queue of requests: waiting pipelines are lightweight slot
+  waiters with no generation number, prompt, or session; when a slot is
+  granted, the prompt is built from the CURRENT champion and sent
+  immediately. The endpoint pool is SHARED: slot turns rotate between
+  projects, and no slot is reserved to a project unless it sets
+  `engine.reserve` (§9).
 - **Pause/Resume/Stop** — per project; pause drains in-flight work
   cleanly.
 - **Crash recovery** — the running pool (project + pipeline count) is
@@ -935,10 +941,14 @@ reachability probes, per-server stats (requests, failures, tps).
 
 ### Parallel generations SHARE the pool (one generation per project turn)
 
-`engine.parallel_gens: k` says how many generations of a project may stream
-at once.  The endpoints the generations run on are **shared, always** — a
-slot is granted for ONE generation and released the moment the stream ends,
-so no project can park on an endpoint:
+`engine.parallel_gens: k` sets the maximum number of LLM **slots** a project
+may hold at once — NOT a number of generation requests to queue. There is
+**no generation queue**: a pipeline waiting for capacity is only a slot
+waiter (no generation number, prompt, session, or directory exists yet).
+The moment a slot is granted, the prompt is built from the CURRENT champion
+and sent immediately. The endpoints are **shared, always** — a slot is
+granted for ONE generation and released the moment the stream ends, so no
+project can park on an endpoint:
 
 - **Nothing is reserved, nothing is capped (by default).** One project with
   `parallel_gens: 6` and six endpoints runs six generations at once; ten
@@ -948,15 +958,17 @@ so no project can park on an endpoint:
 - **A freed slot is used at once.** Availability is the live
   `acquire()` (inflight < real capacity): the moment a generation ends, the
   waiting project streams on that endpoint — there is no "server that does
-  not work" state (queued work next to idle slots).
+  not work" state (queued work next to idle slots). Waiting pipelines are
+  slot waiters only; no generation, prompt, or session is queued.
 - **A turn that cannot be used is spent, not held.** If the project at the
   front of the queue cannot use the free capacity (its skill/tier filters
   those endpoints out, or it hit its own `max_parallel`), its attempt ends
   its turn and the project behind it is served.
 - **Endpoints are never over-subscribed.** An endpoint's real capacity is
   `min(max_concurrent, detected llama.cpp /slots count)`; when every slot in
-  the pool is streaming, a new generation waits on the shared wait queue
-  (the pill shows `· N queued`) and is woken the moment a slot frees.
+  the pool is streaming, a producer waits for a ready slot without creating
+  a generation or prompt, and starts immediately when a slot frees using the
+  champion current at that moment.
 - **Affinity, not ownership.** A generation returns to the endpoint its
   pipeline last used while that endpoint is free (the box already holds its
   prefill/KV); when it is busy or offline, the generation streams elsewhere.
@@ -1242,7 +1254,7 @@ Complete reference — copy from `config.example.json`:
 | `workers.affinity` | `""` | pin worker processes to cores (e.g. `"0,2"` or `"1-3"`) — empty = no pinning (§17 quiet benchmarking) |
 | `workers.quiet` | `false` | run workers at lower priority (nice +10) so scorers don't starve the dashboard/LLMs |
 | `engine.start_paused` | `true` | new engines boot paused |
-| `engine.default_parallel_gens` | `1` | parallel generations per project at start (project spec > config > 1) |
+| `engine.default_parallel_gens` | `1` | maximum LLM slots per project at start (project spec > config > 1); a slot cap, not a pre-queue |
 | `telegram.chat_id` | `""` | NOT used: the chat id is stored with the token — `secrets.json` (0600, gitignored) or `KAISEN_TG_CHAT_ID` — because it identifies who receives the messages.  Settings → Telegram writes it there; a value an older install left in `config.json` is migrated at startup |
 | `safety.global_off` | `false` | requires `KAISEN_SAFETY_OFF=1` too (§18) |
 | `autofix.build_enabled` | `true` | default for NEW projects |
@@ -1329,8 +1341,10 @@ The GUI itself is an HTTP client; everything is available over
   `state.goal`)
 - `POST /api/engine/switch|start|stop|pause` — pool controls
   (all take `project_id`)
-- `POST /api/engine/parallel_gens` — parallel generations per project
-  (`{"project_id", "parallel_gens", "max_parallel"?, "reserve"?}`)
+- `POST /api/engine/parallel_gens` — maximum LLM slots per project
+  (`{"project_id", "parallel_gens", "max_parallel"?, "reserve"?}`); this is
+  a slot-concurrency cap, not a generation queue — prompts are built from
+  the current champion only after a slot is granted.
 - `POST /api/engine/workers` — runtime worker control:
   `{"project_id", "count", "max_workers"?, "reserve_workers"?}` — `count`
   resizes the SHARED pool (adds idle workers, or removes workers — a busy

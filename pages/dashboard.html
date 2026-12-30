@@ -452,8 +452,8 @@
             <div class="form-row"><label>Startup workers (blank = config default)<span class="field-now" id="pj-workers-now"></span></label><input id="pj-workers" type="number" min="1" placeholder="config default"></div>
             <div class="form-row"><label>Max workers — jobs in flight, blank = no cap</label><input id="pj-max-workers" type="number" min="1" placeholder="no cap (shares the whole pool)"></div>
             <div class="form-row"><label>Reserved workers — guaranteed job slots, blank = none</label><input id="pj-reserve-workers" type="number" min="1" placeholder="none (shared pool)"></div>
-            <div class="form-row"><label>Startup parallel generations (blank = config default)<span class="field-now" id="pj-parallel-gens-now"></span></label><input id="pj-parallel-gens" type="number" min="1" placeholder="config default"></div>
-            <div class="form-row"><label>Max parallel generations — blank = no cap</label><input id="pj-max-parallel" type="number" min="1" placeholder="no cap (shares the whole pool)"></div>
+            <div class="form-row"><label>Startup parallel slots (max concurrent generations; no generation queue) (blank = config default)<span class="field-now" id="pj-parallel-gens-now"></span></label><input id="pj-parallel-gens" type="number" min="1" placeholder="config default"></div>
+            <div class="form-row"><label>Max parallel slots — optional extra cap; blank = no cap</label><input id="pj-max-parallel" type="number" min="1" placeholder="no cap (shares the whole pool)"></div>
             <div class="form-row"><label>Reserve endpoints — hold this project's LLM slots</label><input id="pj-reserve" type="checkbox"></div>
           </section>
         </div>

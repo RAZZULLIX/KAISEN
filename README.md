@@ -103,12 +103,17 @@ the in-flight run. `RUN` reports progress in *scored* generations (the
 queue counter can run ahead of the workers).
 
 **Standard scheduling is fully shared:** every running project draws LLM
-generation slots from the same pool — auto-sized with
-`engine.parallel_gens: 0` so all configured slots stay busy and are
-distributed round-robin/evenly whether there are more projects than slots or
-more slots than projects. The worker pool is shared the same way; each
-project's `max_workers`/`reserve_workers` settings are opt-in pins only, and
-standard projects leave them unset. See `docs/KAI.md` and `docs/SETS.md`.
+slots from the same pool — `engine.parallel_gens: 0` auto-sizes to all
+configured slots, and `parallel_gens: k` is the **maximum number of slots**
+a project may hold at once, not a number of requests to queue. There is **no
+generation queue**: waiting producers hold no generation number, prompt, or
+session; when a slot is granted they build the prompt from the **current
+champion** and send immediately, so a newly found best is used right away.
+Slots are distributed round-robin/evenly whether there are more projects
+than slots or more slots than projects. The worker pool is shared the same
+way; each project's `max_workers`/`reserve_workers` settings are opt-in pins
+only, and standard projects leave them unset. See `docs/KAI.md` and
+`docs/SETS.md`.
 
 Agent-writer notes: for local llama.cpp servers the raw `/completion`
 endpoint applies no server-side chat template — but KAISEN frames every

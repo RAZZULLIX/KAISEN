@@ -34,6 +34,28 @@ def _register(orch, *servers):
     orch._rr = 0
 
 
+def test_request_stream_prepare_runs_after_slot_grant(orch, monkeypatch):
+    """A generation's prompt is built only after its LLM slot is acquired."""
+    srv = _server(orch, "s", tier="small", max_concurrent=1)
+    _register(orch, srv)
+    seen = []
+
+    def fake_stream(prompt, on_token=None, cancel_event=None, templated=False):
+        seen.append(("stream", prompt, srv.inflight))
+        return "ok"
+
+    def prepare():
+        seen.append(("prepare", srv.inflight))
+        return "fresh prompt", None
+
+    monkeypatch.setattr(srv, "request_stream", fake_stream)
+    out, sid = orch.request_stream("", prepare=prepare,
+                                   engine_key="p", pipeline_id=0)
+    assert (out, sid) == ("ok", "s")
+    assert seen == [("prepare", 1), ("stream", "fresh prompt", 1)]
+    assert srv.inflight == 0
+
+
 def test_tier_rank_ordering():
     assert TIER_RANK == {"tiny": 0, "small": 1, "large": 2}
 

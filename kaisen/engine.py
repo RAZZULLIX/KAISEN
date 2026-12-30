@@ -96,6 +96,26 @@ def count_changed_lines(base: str, cand: str) -> int:
     return changed
 
 
+class _CancelFlag:
+    """Event-like cancellation view combining engine/pipeline stop flags.
+
+    A producer waiting for an LLM slot has no Session yet, so engine stop,
+    pipeline retirement and session cancellation must all be able to wake
+    and cancel that wait.  Only is_set()/set() are used by the pool and
+    SessionHub.
+    """
+
+    def __init__(self, *events):
+        self._events = [e for e in events if e is not None]
+        self._local = threading.Event()
+
+    def is_set(self) -> bool:
+        return self._local.is_set() or any(e.is_set() for e in self._events)
+
+    def set(self) -> None:
+        self._local.set()
+
+
 class Session:
     """One live LLM generation: prompt + code streaming in, status."""
 
@@ -520,8 +540,12 @@ class ProjectEngine:
         self._producer_threads = alive
 
     def set_parallel_gens(self, n: int) -> int:
-        """Adjust the number of PARALLEL GENERATIONS for this project at
-        runtime (how many generations may stream at once).  `0` = auto
+        """Set this project's maximum concurrent LLM SLOTS at runtime.
+
+        This is a slot/concurrency cap, NOT a generation queue: it sizes the
+        number of slot-waiting pipelines (producers).  No generation number,
+        prompt, or session exists until a slot is granted; then the prompt is
+        built from the CURRENT champion and sent immediately.  `0` = auto
         (total configured LLM slot capacity).  Returns the effective count."""
         try:
             n = int(n)
@@ -822,75 +846,92 @@ class ProjectEngine:
                     self._submit(gen, str(candidate), gen_dir,
                                  gen_time=None, shared_from=provenance)
                     continue
-                # GENERATIONS ARE NEVER QUEUED.  A generation is a
-                # zero-second decision: the producer keeps generating, and
-                # the only thing that queues is the WORKER JOB it produces.
-                # The pool bounds that queue globally (the total worker
-                # allowance) and dispatches it round-robin between projects,
-                # so a slow harness can never turn into a stalled producer.
-                gen = self._next_generation()
-                gen_dir = self._make_gen_dir(gen)
-                champion_path = self._champion_path()
-                code = self._champion_code()
-                code, champion_path = self._prompt_basis(champion_path, code)
-                if self.prompt_override_active and self.prompt_override:
-                    prompt = self.prompt_override
-                else:
-                    prompt = self._build_prompt(gen, code, champion_path)
-                (gen_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
-                session = self.sessions.begin(kind="code", gen=gen, prompt=prompt)
-                with self._lock:
-                    self._active_generations += 1
+                # NO GENERATION QUEUE.  A producer waits for an LLM slot as a
+                # lightweight slot waiter; only after the slot is actually
+                # granted does it allocate a generation number, read the
+                # CURRENT champion, build the prompt/session and send the
+                # request immediately.  If a worker finds a new best while
+                # this producer was waiting, the request starts from that new
+                # best instead of a stale queued prompt.
+                gen: Optional[int] = None
+                gen_dir: Optional[Path] = None
+                prompt = ""
+                session = None
+                full_text: List[str] = []
+                raw = ""
+                llm_t0 = time.time()
+                prepared = False
+                wait_cancel = _CancelFlag(self._stop, stop_event)
+
+                def _prepare():
+                    nonlocal gen, gen_dir, prompt, session, llm_t0, prepared
+                    gen = self._next_generation()
+                    gen_dir = self._make_gen_dir(gen)
+                    champion_path = self._champion_path()
+                    code = self._champion_code()
+                    code, champion_path = self._prompt_basis(champion_path, code)
+                    if self.prompt_override_active and self.prompt_override:
+                        prompt = self.prompt_override
+                    else:
+                        prompt = self._build_prompt(gen, code, champion_path)
+                    (gen_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+                    session = self.sessions.begin(kind="code", gen=gen, prompt=prompt)
+                    session.cancel = wait_cancel
+                    with self._lock:
+                        self._active_generations += 1
+                    prepared = True
+                    llm_t0 = time.time()
+                    return prompt, session
+
+                def _push_full(token, count=1, reasoning=False):
+                    if session is not None:
+                        session.push(token, count, reasoning)
+                    full_text.append(token)
+
                 try:
                     try:
                         # Accumulate the FULL stream separately (uncapped) so
-                        # llm_raw.txt keeps EVERY token, reasoning included —
-                        # session.text is capped at _SESSION_MAX_TEXT and the
-                        # returned `raw` is strip_reasoning'd.  Losing either
-                        # loses the generation's reasoning trace.
-                        full_text: List[str] = []
-                        raw = ""
-
-                        def _push_full(token, count=1, reasoning=False):
-                            session.push(token, count, reasoning)
-                            full_text.append(token)
-
-                        llm_t0 = time.time()
+                        # llm_raw.txt keeps EVERY token, reasoning included.
                         raw, sid = self.orchestrator.request_stream(
-                            prompt,
+                            "",
                             pipeline_id=pipeline_id,
                             on_token=_push_full,
-                            cancel_event=session.cancel,
-                            session=session,
+                            cancel_event=wait_cancel,
+                            session=None,
                             skill="generation",
                             engine_key=self.project.id,
                             reserve=self._reserve,
                             max_parallel=self._max_parallel,
+                            prepare=_prepare,
                         )
                         self._gen_server[gen] = sid
                         session.finish(server_id=sid)
                         llm_time = round(time.time() - llm_t0, 1)
                     except GenerationCancelled:
-                        why = session.cancel_reason or "stop"
-                        session.finish(error=f"cancelled: {why}")
-                        self.state.append_history({"generation": gen, "outcome": "cancelled",
-                                                   "gen_time": round(time.time() - llm_t0, 1),
-                                                   "detail": f"generation killed ({why})"})
-                        self.state.save()
-                        self._emit_state()
-                        self._log(f"gen {gen}: cancelled ({why})")
+                        why = (session.cancel_reason if session is not None else "") or "stop"
+                        if session is not None:
+                            session.finish(error=f"cancelled: {why}")
+                        if gen is not None:
+                            self.state.append_history({"generation": gen, "outcome": "cancelled",
+                                                       "gen_time": round(time.time() - llm_t0, 1),
+                                                       "detail": f"generation killed ({why})"})
+                            self.state.save()
+                            self._emit_state()
+                            self._log(f"gen {gen}: cancelled ({why})")
                         continue
                     except ServerError as e:
-                        session.finish(error=str(e))
-                        # NEVER lose a stream: write the full un-stripped token
-                        # stream before recording the failure.  A failed
-                        # request is still a paid-for generation whose
-                        # reasoning trace must be readable afterwards.
-                        self._save_raw(gen_dir, full_text, raw)
-                        self.state.append_history({"generation": gen, "outcome": "request_failed", "gen_time": round(time.time() - llm_t0, 1), "detail": str(e)[:300]})
-                        self.state.save()
-                        self._emit_state()
-                        self._log(f"LLM request failed (gen {gen}): {e}")
+                        if session is not None:
+                            session.finish(error=str(e))
+                            # NEVER lose a stream: write the full un-stripped token
+                            # stream before recording the failure.
+                            self._save_raw(gen_dir, full_text, raw)
+                        if gen is not None:
+                            self.state.append_history({"generation": gen, "outcome": "request_failed", "gen_time": round(time.time() - llm_t0, 1), "detail": str(e)[:300]})
+                            self.state.save()
+                            self._emit_state()
+                            self._log(f"LLM request failed (gen {gen}): {e}")
+                        else:
+                            self._log(f"LLM request failed: {e}")
                         time.sleep(3.0)
                         continue
                     # Persist the FULL un-stripped stream (every token the
@@ -952,15 +993,12 @@ class ProjectEngine:
                     self._submit(gen, str(candidate), gen_dir, gen_time=llm_time)
                 finally:
                     # A session must NEVER stay "generating" after its
-                    # producer iteration ends.  Any exception that is not
-                    # GenerationCancelled/ServerError used to escape to the
-                    # outer catch-all WITHOUT finish() — the session then
-                    # stayed bound to its server forever (ghost), with a
-                    # frozen tps polluting the pill's per-server stats.
-                    if session.status == "generating":
+                    # producer iteration ends.
+                    if session is not None and session.status == "generating":
                         session.finish(error="producer died mid-generation")
-                    with self._lock:
-                        self._active_generations = max(0, self._active_generations - 1)
+                    if prepared:
+                        with self._lock:
+                            self._active_generations = max(0, self._active_generations - 1)
             except Exception as e:
                 self._log(f"producer error: {e}")
                 time.sleep(2.0)

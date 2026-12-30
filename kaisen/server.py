@@ -302,8 +302,8 @@ class DashboardServer:
     def _restore_engine_pool(self, registry: ProjectRegistry) -> None:
         """Bring back the pool recorded before the last shutdown/crash.
         Only real projects restore (temp/ is wiped at startup); engines
-        boot with their saved parallel generations.  Best-effort — never
-        blocks startup."""
+        boot with their saved parallel-slot caps (parallel_gens; no
+        generation queue).  Best-effort — never blocks startup."""
         data = load_json(self._pool_file, None)
         if not isinstance(data, dict):
             return
@@ -2819,8 +2819,9 @@ class DashboardServer:
         })
 
     def _parallel_gens_pool(self) -> Dict[str, Any]:
-        """{min, max, engines} of the pool's parallel generations ({} when
-        nothing is running)."""
+        """{min, max, engines} of the pool's parallel-slot caps ({} when
+        nothing is running).  parallel_gens is a max concurrent slot cap,
+        not a queue depth."""
         vals: List[int] = []
         for eng in self.engines.values():
             try:
@@ -3147,11 +3148,17 @@ class DashboardServer:
         return _json({"ok": ok, "message": f"Worker {wid} process killed." if ok else f"Worker {wid} has no running process."})
 
     async def _api_engine_parallel_gens(self, request):
-        """PARALLEL GENERATIONS for a project — how many generations of this
-        project may stream at once (and, optionally, its spend cap and
-        reservation).  WITHOUT a project_id the count applies to EVERY
-        active engine in the pool (the dashboard chip is a pool-wide knob);
-        WITH one, it targets that engine only.
+        """PARALLEL GENERATIONS for a project — the maximum number of LLM
+        slots this project may hold at once (and, optionally, its spend cap
+        and reservation).  It is a concurrency/slot cap, NOT a queue depth:
+        there is no generation queue.  Producers wait for a ready slot; only
+        once a slot is granted do they allocate a generation and build its
+        prompt from the CURRENT champion.  A best result found while they
+        wait is therefore used immediately by the next generation.
+
+        WITHOUT a project_id the count applies to EVERY active engine in the
+        pool (the dashboard chip is a pool-wide knob); WITH one, it targets
+        that engine only.
 
         Body: {"parallel_gens": N, "project_id": "?",
                "max_parallel": N|null, "reserve": bool}"""

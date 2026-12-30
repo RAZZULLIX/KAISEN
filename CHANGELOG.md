@@ -91,6 +91,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tab appear without reloading; unchanged engine ticks do not rebuild the
   project table.
 
+### Fixed
+
+- **No generation queue: `parallel_gens` is an LLM slot cap.** Waiting
+  producers are lightweight slot waiters only — no generation number,
+  prompt, session, or run directory is created until a slot is granted.
+  When a slot is granted, KAISEN reads the CURRENT champion, builds the
+  prompt, and sends immediately; a best result found while waiting is used
+  by the next generation instead of a stale queued prompt. API comments,
+  KAI docs, manual, README, dashboard settings wording, and regression
+  tests updated.
+
 ### Changed
 
 - **The zero-time cheat is now impossible.**  A candidate that skips the
